@@ -80,13 +80,13 @@ func setup(t *testing.T) fixtures {
 	userSvc := identityuser.New(store, store)
 	// 两把独立密钥（ADR-0002 要求）。
 	pwBox := platform.NewMockCipher(pwdKey)
-	idBox := platform.NewMockCipher(idKey)
 
 	school := &fakeSchool{byStudent: map[string]login.SchoolIdentity{
 		"202311001": {
 			StudentNo: "202311001", Name: "Zhang Xiaoming",
-			IDCardNo: "510101200501011234",
-			College:  "信息工程学院", Major: "数据科学与大数据技术",
+			// 认证只给掩码证件号，故直接给后四位（实测：650****1234）
+			IDCardSuffix4: "1234",
+			College:       "信息工程学院", Major: "数据科学与大数据技术",
 			ClassName: "大数据202503", Grade: "2025",
 		},
 	}}
@@ -94,8 +94,8 @@ func setup(t *testing.T) fixtures {
 	loginSvc := login.New(login.Options{
 		Users: store, Profiles: store, Methods: store,
 		School:      school,
-		PasswordBox: pwBox, IDCardBox: idBox,
-		Clock: clock, UserService: userSvc,
+		PasswordBox: pwBox,
+		Clock:       clock, UserService: userSvc,
 		Initials: login.DefaultInitializer{},
 	})
 	sessionSvc := session.New(store, store, clock)
@@ -149,9 +149,9 @@ func TestLogin_SchoolCreatesUserOthersDoNot(t *testing.T) {
 	if res.Profile.IDCardSuffix4 != "1234" {
 		t.Fatalf("身份证后四位应派生为 1234，实际 %q", res.Profile.IDCardSuffix4)
 	}
-	// 身份证必须加密存放，不得是明文。
-	if string(res.Profile.IDCardSealed) == "510101200501011234" {
-		t.Fatal("身份证号不得明文落库")
+	// 完整身份证号拿不到（实测是掩码），因此不得有任何完整号落库。
+	if len(res.Profile.IDCardSealed) != 0 {
+		t.Fatal("不应存储完整身份证号（系统只能拿到掩码）")
 	}
 }
 
