@@ -23,6 +23,9 @@ type ErrorResponse struct {
 // （jiaowu 用 school.Code、presence 直接接 status）。判据收敛到一处后，
 // 新增端点不可能再写出「同一个码映射成不同状态」的漂移。
 //
+// **message 用 MessageOf 而非 err.Error()**：后者带「code: 」前缀，
+// 会让响应里 code 与 message 重复一遍机器码，且 message 本应是给人看的话。
+//
 // 非领域错误一律 500 且不回显内部细节——绝不把 DB 故障包成 4xx 骗客户端。
 func WriteGin(c *gin.Context, err error) {
 	code, ok := CodeOf(err)
@@ -43,5 +46,11 @@ func WriteGin(c *gin.Context, err error) {
 		})
 		return
 	}
-	c.JSON(HTTPStatus(code), ErrorResponse{Code: string(code), Message: err.Error()})
+	// 领域错误：message 取干净的提示语。MessageOf 对已知码必然成功，
+	// 万一失败（理论上不会）退回通用文案，绝不把 err.Error() 泄出去。
+	msg, ok := MessageOf(err)
+	if !ok || msg == "" {
+		msg = "请求无法完成"
+	}
+	c.JSON(HTTPStatus(code), ErrorResponse{Code: string(code), Message: msg})
 }

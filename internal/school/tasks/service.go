@@ -10,10 +10,14 @@ import (
 )
 
 // 校验相关错误。handler 据此回 400（客户端数据非法）而不是 500（服务端故障）。
+//
+// 文案**不带包名前缀**：这些错误会被 handler 直接 err.Error() 回给客户端
+// （见 handler.go 的 writeSyncError），写成「tasks: 课程数据非法」会把内部
+// 包名露给用户。
 var (
-	ErrInvalidCourse  = errors.New("tasks: 课程数据非法")
-	ErrInvalidTask    = errors.New("tasks: 任务数据非法")
-	ErrTooManyCourses = errors.New("tasks: 单次回传课程过多")
+	ErrInvalidCourse  = errors.New("课程数据非法")
+	ErrInvalidTask    = errors.New("任务数据非法")
+	ErrTooManyCourses = errors.New("单次回传课程过多")
 )
 
 // 单次回传的上限。EOL 实测一学期 4~10 门课、每门 1~30 个任务，

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+
 	"github.com/gin-gonic/gin"
+
 	"net/http"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/school"
@@ -272,7 +275,17 @@ func writePUTokenError(c *gin.Context, err error) {
 		return
 	}
 
+	// 兜底分支**不回显 err.Error()**。
+	//
+	// 这里原本直接 `Message: err.Error()`——而能走到这里的 err 不全是
+	// 「客户端入参非法」：上游 HTTP 失败、JSON 解析失败、存储故障都会
+	// 落到 this default，它们的原文可能带 URL、上游响应片段等内部细节。
+	// 现在统一给通用文案，真实原因进日志。
+	slog.Warn("PU token 托管操作失败",
+		"err", err,
+		"method", c.Request.Method,
+		"path", c.FullPath())
 	c.JSON(http.StatusBadRequest, errorResponse{
-		Code: "bad_request", Message: err.Error(),
+		Code: "bad_request", Message: "请求无法完成，请稍后重试",
 	})
 }

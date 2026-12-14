@@ -70,6 +70,25 @@ func CodeOf(err error) (Code, bool) {
 	return "", false
 }
 
+// MessageOf 从错误链里取出**给人看的提示语**（不含错误码前缀）。
+//
+// 为什么不直接用 err.Error()：它的格式是「code: message」，那个前缀是给
+// 日志与排查用的。直接把它当响应 message 会得到
+//
+//	{"code":"self_send_forbidden","message":"self_send_forbidden: 不能添加自己为好友"}
+//
+// ——code 与 message 里重复了一遍机器码。message 字段应当是能直接展示给
+// 用户的话，所以这里只取 Message。
+//
+// 非领域错误返回 false，由调用方按 5xx 处理（绝不把内部错误当业务提示回显）。
+func MessageOf(err error) (string, bool) {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Message, true
+	}
+	return "", false
+}
+
 // HTTPStatus 把领域错误码映射为 HTTP 状态码。
 //
 // 收敛成一张表，避免各域 handler 各自 switch 导致同一码状态不一致。

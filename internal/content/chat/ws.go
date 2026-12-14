@@ -229,10 +229,15 @@ func sendFrameError(cn *conn, err error, clientMsgID string) {
 		})
 		return
 	}
+	// message 用干净的提示语（不含「code: 」前缀）——与 HTTP 侧 WriteGin 同口径。
+	msg, ok := apperr.MessageOf(err)
+	if !ok || msg == "" {
+		msg = "请求无法完成"
+	}
 	cn.offerJSON(errorFrame{
 		Type:        EventError,
 		Code:        string(code),
-		Message:     err.Error(),
+		Message:     msg,
 		ClientMsgID: clientMsgID,
 	})
 }

@@ -191,10 +191,14 @@ type Item struct {
 }
 
 // 流相关错误。
+//
+// 文案不带包名前缀：其中 ErrInvalidSource 会被 handler 直接 err.Error()
+// 回给客户端（见 handler.go 的 ErrInvalidSource 分支），写成「feed: 未知的
+// 来源类型」会把内部包名露给用户。
 var (
-	ErrInvalidSource = errors.New("feed: 未知的来源类型")
-	ErrInvalidItem   = errors.New("feed: 内容条目非法")
-	ErrNotFound      = errors.New("feed: 内容不存在")
+	ErrInvalidSource = errors.New("未知的来源类型")
+	ErrInvalidItem   = errors.New("内容条目非法")
+	ErrNotFound      = errors.New("内容不存在")
 )
 
 // 首次入库途径（写进 feed_items.first_submitted_via）。
