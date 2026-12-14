@@ -31,7 +31,7 @@ func NewChatPGRepo(pool *pgxpool.Pool, now func() time.Time) *ChatPGRepo {
 const (
 	convColumns = `id, type, title, owner_id, last_seq, last_message_at, created_at,
 	               join_policy, notice, muted_until, dissolved_at`
-	msgColumns = `id, conversation_id, seq, sender_id, kind, body, attachment_key, client_msg_id, created_at`
+	msgColumns = `id, conversation_id, seq, sender_id, kind, body, attachment_key, client_msg_id, created_at, recalled_at`
 )
 
 func scanConv(row pg.RowScanner) (*chat.Conversation, error) {
@@ -58,10 +58,16 @@ func scanConv(row pg.RowScanner) (*chat.Conversation, error) {
 func scanMsg(row pg.RowScanner) (*chat.Message, error) {
 	var m chat.Message
 	var kind string
-	if err := row.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.SenderID, &kind, &m.Body, &m.AttachmentKey, &m.ClientMsgID, &m.CreatedAt); err != nil {
+	var recalledAt *time.Time
+	if err := row.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.SenderID, &kind, &m.Body,
+		&m.AttachmentKey, &m.ClientMsgID, &m.CreatedAt, &recalledAt); err != nil {
 		return nil, err
 	}
 	m.Kind = chat.Kind(kind)
+	// NULL 表示未撤回，转成零值——领域模型用零值表达「无」。
+	if recalledAt != nil {
+		m.RecalledAt = *recalledAt
+	}
 	return &m, nil
 }
 
@@ -429,6 +435,48 @@ func (r *ChatPGRepo) queryMessages(ctx context.Context, sql string, args ...any)
 		out = append(out, *m)
 	}
 	return out, rows.Err()
+}
+
+// GetMessage 按 id 取一条消息。
+func (r *ChatPGRepo) GetMessage(ctx context.Context, convID, messageID int64) (*chat.Message, error) {
+	msg, err := scanMsg(r.pool.QueryRow(ctx,
+		`SELECT `+msgColumns+` FROM chat_messages WHERE conversation_id = $1 AND id = $2`,
+		convID, messageID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperr.Errorf(apperr.CodeNotFound, "消息不存在")
+		}
+		return nil, err
+	}
+	return msg, nil
+}
+
+// RecallMessage 把消息标记为已撤回。
+//
+// 用 `WHERE recalled_at IS NULL` 做幂等与并发保护：两个请求同时撤回
+// 同一条，只有一个会更新成功（changed=true），另一个返回 changed=false。
+// 不靠「先查询再更新」——那之间有竞态窗口。
+func (r *ChatPGRepo) RecallMessage(ctx context.Context, convID, messageID int64, at time.Time) (*chat.Message, bool, error) {
+	// 先尝试更新：只对未撤回的行生效。
+	var id int64
+	err := r.pool.QueryRow(ctx, `
+		UPDATE chat_messages
+		   SET recalled_at = $3,
+		       body = '',
+		       attachment_key = ''
+		 WHERE conversation_id = $1 AND id = $2 AND recalled_at IS NULL
+		RETURNING id`, convID, messageID, at).Scan(&id)
+	changed := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, err
+	}
+
+	// 无论是否本次更新成功，都回读一次当前状态（已撤回的返回原样）。
+	msg, err := r.GetMessage(ctx, convID, messageID)
+	if err != nil {
+		return nil, false, err
+	}
+	return msg, changed, nil
 }
 
 // AdvanceRead 推进成员已读位置（只前进不后退，不超过 last_seq）。

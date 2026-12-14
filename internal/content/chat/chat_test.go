@@ -44,6 +44,13 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
+// Advance 把时钟拨快 d（测试时间窗用，如撤回的 2 分钟限制）。
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 type fakeLimiter struct {
 	allow bool
 	err   error
@@ -74,6 +81,23 @@ func newTestService(t *testing.T, opts ...func(*chat.Options)) (*chat.Service, *
 		fn(&o)
 	}
 	return chat.New(o), bus, objs
+}
+
+// newTestServiceWithClock 同 newTestService，但把 fakeClock 也返回——
+// 测试时间相关逻辑（如撤回的 2 分钟时间窗）要能拨快时钟。
+func newTestServiceWithClock(t *testing.T) (*chat.Service, *fakeClock) {
+	t.Helper()
+	clk := newFakeClock()
+	repo := store.NewChatMemoryRepo(clk.Now)
+	bus := chat.NewMemoryBus()
+	objs := platform.NewMemoryObjectStore()
+	return chat.New(chat.Options{
+		Repo:        repo,
+		Clock:       clk,
+		CanChat:     allowAllCanChat,
+		ObjectStore: objs,
+		Bus:         bus,
+	}), clk
 }
 
 func assertCode(t *testing.T, err error, want apperr.Code) {

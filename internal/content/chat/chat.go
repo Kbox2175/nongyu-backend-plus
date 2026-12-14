@@ -176,7 +176,16 @@ type Message struct {
 	AttachmentKey  string
 	ClientMsgID    string
 	CreatedAt      time.Time
+	// RecalledAt 非零表示这条消息已被撤回。
+	//
+	// 撤回是**软删**：保留这行、保留 seq，只清空 body 与 attachment_key。
+	// 保留 seq 是因为它是排序/翻页/已读的唯一依据——重排会让客户端的
+	// 已读位置与断线补发全部错乱。
+	RecalledAt time.Time
 }
+
+// Recalled 报告这条消息是否已撤回。
+func (m *Message) Recalled() bool { return !m.RecalledAt.IsZero() }
 
 // ConversationSummary 是「我的会话列表」里的一项（仓储层返回的原始形状）。
 type ConversationSummary struct {
@@ -214,6 +223,10 @@ type MessageView struct {
 	AttachmentURL  string    `json:"attachmentUrl,omitempty"`
 	ClientMsgID    string    `json:"clientMsgId,omitempty"`
 	CreatedAt      time.Time `json:"createdAt"`
+	// Recalled 表示这条消息已被撤回；此时 Body 为空、AttachmentKey/URL 不出现。
+	// 客户端据此渲染成「xxx 撤回了一条消息」的灰字。
+	Recalled   bool       `json:"recalled,omitempty"`
+	RecalledAt *time.Time `json:"recalledAt,omitempty"`
 }
 
 // MemberView 是成员的对外形状。

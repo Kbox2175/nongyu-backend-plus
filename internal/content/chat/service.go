@@ -591,6 +591,22 @@ func (s *Service) messageView(ctx context.Context, m *Message) MessageView {
 		Kind: string(m.Kind), Body: m.Body, AttachmentKey: m.AttachmentKey,
 		ClientMsgID: m.ClientMsgID, CreatedAt: m.CreatedAt,
 	}
+
+	// 已撤回：**不返回正文与附件**，只给撤回标记让客户端渲染灰字。
+	//
+	// 虽然 store 层已把 body/attachment_key 清空，这里仍显式短路：
+	// 一是防御「某天有人改了 store 忘了清」；二是不必为撤回的图片做一次
+	// 无意义的预签名（附件还在对象存储里，但不该再下发 URL）。
+	if m.Recalled() {
+		at := m.RecalledAt
+		v.Recalled = true
+		v.RecalledAt = &at
+		v.Body = ""
+		v.AttachmentKey = ""
+		v.AttachmentURL = ""
+		return v
+	}
+
 	if m.Kind == KindImage && m.AttachmentKey != "" && s.objects != nil {
 		url, err := s.objects.PresignGet(ctx, m.AttachmentKey, attachmentURLTTL)
 		if err != nil {

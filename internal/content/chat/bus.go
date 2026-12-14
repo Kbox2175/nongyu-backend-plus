@@ -55,6 +55,12 @@ const (
 	// 单列一个事件类型而不是复用 message 逐条推：
 	// 客户端需要知道「这批补完了」，否则无法判断何时停止渲染骨架屏。
 	EventSync = "sync"
+	// EventRecall 是消息被撤回（2026-12-14）。
+	//
+	// 单独成事件而不是复用 message：客户端收到 message 是「新消息」语义
+	// （插入列表、可能滚动、可能响铃），而撤回是「替换已有那条」。
+	// 混用一个类型会让客户端必须去重判，容易出错。
+	EventRecall = "recall"
 
 	ReasonCreated        = "created"
 	ReasonMembersChanged = "members_changed"

@@ -48,6 +48,17 @@ type Repo interface {
 	// MessagesAfter 返回 seq > afterSeq 的消息，seq 升序。
 	MessagesAfter(ctx context.Context, convID, afterSeq int64, limit int) ([]Message, error)
 
+	// GetMessage 按 id 取一条消息（撤回前要做发送者与时间窗校验）。
+	// 不存在返回 CodeNotFound。
+	GetMessage(ctx context.Context, convID, messageID int64) (*Message, error)
+
+	// RecallMessage 把消息标记为已撤回：设 recalled_at、清空 body 与 attachment_key。
+	//
+	// **只清内容，不删行、不动 seq**：seq 是排序/翻页/已读的唯一依据，
+	// 重排会让客户端已读位置与 sinceSeq 补发全部错乱。
+	// 已撤回的消息再撤回返回 created=false（幂等）。
+	RecallMessage(ctx context.Context, convID, messageID int64, at time.Time) (msg *Message, changed bool, err error)
+
 	// AdvanceRead 只前进不后退：seq 超过会话 last_seq 时按 last_seq 截断。
 	// 返回成员当前的已读位置，以及本次是否真的推进了。
 	AdvanceRead(ctx context.Context, convID, userID, seq int64) (cur int64, advanced bool, err error)

@@ -301,6 +301,44 @@ func (r *ChatMemoryRepo) MessagesAfter(_ context.Context, convID, afterSeq int64
 	return out, nil
 }
 
+// GetMessage 按 id 取一条消息。
+func (r *ChatMemoryRepo) GetMessage(_ context.Context, convID, messageID int64) (*chat.Message, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, m := range r.messages[convID] {
+		if m.ID == messageID {
+			cp := *m
+			return &cp, nil
+		}
+	}
+	return nil, apperr.Errorf(apperr.CodeNotFound, "消息不存在")
+}
+
+// RecallMessage 把消息标记为已撤回。
+//
+// 幂等：已撤回的消息再撤一次返回 changed=false（不覆盖原来的撤回时间）。
+func (r *ChatMemoryRepo) RecallMessage(_ context.Context, convID, messageID int64, at time.Time) (*chat.Message, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for _, m := range r.messages[convID] {
+		if m.ID != messageID {
+			continue
+		}
+		if !m.Recalled() {
+			m.RecalledAt = at
+			m.Body = ""
+			m.AttachmentKey = ""
+			cp := *m
+			return &cp, true, nil
+		}
+		cp := *m
+		return &cp, false, nil
+	}
+	return nil, false, apperr.Errorf(apperr.CodeNotFound, "消息不存在")
+}
+
 // AdvanceRead 推进成员已读位置（只前进，不超过 last_seq）。
 func (r *ChatMemoryRepo) AdvanceRead(_ context.Context, convID, userID, seq int64) (int64, bool, error) {
 	r.mu.Lock()

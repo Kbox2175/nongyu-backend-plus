@@ -38,6 +38,11 @@ type clientFrame struct {
 	SinceSeq int64 `json:"sinceSeq,omitempty"`
 	// Limit 仅 type=sync 使用：单次最多返回多少条（默认 100，上限 500）。
 	Limit int `json:"limit,omitempty"`
+	// MessageID 仅 type=recall 使用：要撤回的消息 id。
+	//
+	// 用 id 而不是 seq：seq 是会话内序号，但撤回是「某一条具体消息」的操作，
+	// 客户端手上拿的是消息 id（渲染列表时每项的 id）。
+	MessageID int64 `json:"messageId,omitempty"`
 }
 
 func wsHandler(svc *Service, hub *Hub, userIDOf UserIDFunc) gin.HandlerFunc {
@@ -155,6 +160,26 @@ func handleClientFrame(ctx context.Context, svc *Service, cn *conn, f clientFram
 		// GET /messages?afterSeq= 补齐，现在同一条 WS 就能做完，
 		// 客户端不需要为「补发」再维护一套 HTTP 调用与重试。
 		handleSyncFrame(ctx, svc, cn, f)
+	case "recall":
+		// 撤回一条自己发的消息（2 分钟内）。
+		//
+		// 无论 `changed` 与否都回一个 recall 事件：
+		//   - changed=true 时服务层已广播给全体成员（含自己），这里不再重复发
+		//   - changed=false（早已撤回，幂等调用）时**不广播**，所以要在这里
+		//     回给请求者——否则客户端收不到任何响应会一直等（另一台设备
+		//     刚撤回时就是这个情况）。
+		v, changed, err := svc.Recall(ctx, cn.uid, f.ConversationID, f.MessageID)
+		if err != nil {
+			sendFrameError(cn, err, f.ClientMsgID)
+			return
+		}
+		if !changed {
+			cn.offerJSON(Event{
+				Type:           EventRecall,
+				ConversationID: f.ConversationID,
+				Message:        v,
+			})
+		}
 	default:
 		cn.offerJSON(errorFrame{
 			Type:        EventError,
