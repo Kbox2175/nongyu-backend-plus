@@ -105,6 +105,8 @@ func assembleSocial(
 	chat.Register(engine, chatSvc, hub, currentUserIDOf)
 	// 扫码加群与入群申请（migrations/0033）。
 	chat.RegisterJoin(engine, chatSvc, currentUserIDOf)
+	// 群管理：管理员 / 禁言 / 转让 / 解散 / 改资料（migrations/0034）。
+	chat.RegisterGroupMgmt(engine, chatSvc, currentUserIDOf)
 
 	// 4. 二维码域（签发 / 解析）
 	//

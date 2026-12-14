@@ -26,9 +26,21 @@ const (
 type Role string
 
 const (
-	RoleOwner  Role = "owner"
+	// RoleOwner 群主，一个群有且只有一个。
+	RoleOwner Role = "owner"
+	// RoleAdmin 管理员：可审批入群、禁言、踢普通成员、改群公告。
+	//
+	// 但不能踢其他管理员、不能转让群主、不能解散群——
+	// 那些是群主专属。管理员是「代群主管事」，不是「第二个群主」。
+	RoleAdmin Role = "admin"
+	// RoleMember 普通成员。
 	RoleMember Role = "member"
 )
+
+// CanManage 判断该角色是否能做日常管理（审批/禁言/踢普通成员）。
+func (r Role) CanManage() bool {
+	return r == RoleOwner || r == RoleAdmin
+}
 
 // Kind 是消息类型，闭集。
 type Kind string
@@ -74,6 +86,28 @@ type Conversation struct {
 	//
 	// 只对群有意义；单聊恒为 approval（实际上单聊不走加群流程）。
 	JoinPolicy JoinPolicy
+	// Notice 是群公告，仅群主/管理员可改。
+	Notice string
+	// MutedUntil 是全群禁言截止时间；零值表示未禁言。
+	//
+	// 用截止时间而不是布尔开关：布尔需要有人记得去关，
+	// 实际会变成「禁了忘了开」。截止时间让禁言天然有边界。
+	MutedUntil time.Time
+	// DissolvedAt 是解散时间；非零表示已解散。
+	//
+	// 软删：误解散不可恢复是事故，且解散的群可能涉及举报，
+	// 需要事后查证。硬删会把证据一起抹掉。
+	DissolvedAt time.Time
+}
+
+// Muted 判断群当前是否处于全群禁言状态。
+func (c *Conversation) Muted(now time.Time) bool {
+	return !c.MutedUntil.IsZero() && now.Before(c.MutedUntil)
+}
+
+// Dissolved 判断群是否已解散。
+func (c *Conversation) Dissolved() bool {
+	return !c.DissolvedAt.IsZero()
 }
 
 // JoinPolicy 是群的加入策略。
@@ -120,6 +154,15 @@ type Member struct {
 	Role           Role
 	LastReadSeq    int64
 	JoinedAt       time.Time
+	// MutedUntil 是该成员被单独禁言的截止时间；零值表示未禁言。
+	//
+	// 与群的 MutedUntil 取**或**关系：任一生效则该成员不能发言。
+	MutedUntil time.Time
+}
+
+// Muted 判断该成员当前是否被禁言（单独禁言）。
+func (m *Member) Muted(now time.Time) bool {
+	return !m.MutedUntil.IsZero() && now.Before(m.MutedUntil)
 }
 
 // Message 是一条聊天消息。

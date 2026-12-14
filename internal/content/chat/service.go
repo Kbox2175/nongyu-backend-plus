@@ -308,6 +308,23 @@ func (s *Service) Send(ctx context.Context, me, convID int64, in SendInput) (*Me
 	if err != nil {
 		return nil, err
 	}
+
+	// 群解散后谁都不能发——包括群主。
+	//
+	// 解散是「这个群结束了」，不是「普通成员被禁言」。若群主还能发，
+	// 群会变成群主的个人公告板，与「已解散」的语义矛盾。
+	if conv.Dissolved() {
+		return nil, apperr.Errorf(apperr.CodeForbidden, "群已解散，无法发送消息")
+	}
+
+	// 禁言检查：全群禁言与管理权、单人禁言取或关系。
+	//
+	// 放在 Send 而不是 handler：这是业务规则，且将来若有别的发消息入口
+	// （如系统消息转发）也要受同一约束。
+	if err := checkMuted(conv, members, me, s.clock.Now()); err != nil {
+		return nil, err
+	}
+
 	kind, body, err := s.validateSend(me, in)
 	if err != nil {
 		return nil, err

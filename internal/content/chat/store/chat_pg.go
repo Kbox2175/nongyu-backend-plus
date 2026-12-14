@@ -29,18 +29,29 @@ func NewChatPGRepo(pool *pgxpool.Pool, now func() time.Time) *ChatPGRepo {
 }
 
 const (
-	convColumns = `id, type, title, owner_id, last_seq, last_message_at, created_at, join_policy`
-	msgColumns  = `id, conversation_id, seq, sender_id, kind, body, attachment_key, client_msg_id, created_at`
+	convColumns = `id, type, title, owner_id, last_seq, last_message_at, created_at,
+	               join_policy, notice, muted_until, dissolved_at`
+	msgColumns = `id, conversation_id, seq, sender_id, kind, body, attachment_key, client_msg_id, created_at`
 )
 
 func scanConv(row pg.RowScanner) (*chat.Conversation, error) {
 	var c chat.Conversation
 	var typ, policy string
-	if err := row.Scan(&c.ID, &typ, &c.Title, &c.OwnerID, &c.LastSeq, &c.LastMessageAt, &c.CreatedAt, &policy); err != nil {
+	var mutedUntil, dissolvedAt *time.Time
+	if err := row.Scan(&c.ID, &typ, &c.Title, &c.OwnerID, &c.LastSeq, &c.LastMessageAt,
+		&c.CreatedAt, &policy, &c.Notice, &mutedUntil, &dissolvedAt); err != nil {
 		return nil, err
 	}
 	c.Type = chat.ConversationType(typ)
 	c.JoinPolicy = chat.JoinPolicy(policy)
+	// NULL 表示未禁言 / 未解散，转成零值——领域模型用零值表达「无」，
+	// 不把 *time.Time 泄漏到业务层。
+	if mutedUntil != nil {
+		c.MutedUntil = *mutedUntil
+	}
+	if dissolvedAt != nil {
+		c.DissolvedAt = *dissolvedAt
+	}
 	return &c, nil
 }
 
@@ -150,7 +161,7 @@ func (r *ChatPGRepo) GetConversation(ctx context.Context, id int64) (*chat.Conve
 // ListMembers 按 (joined_at, user_id) 升序返回成员。
 func (r *ChatPGRepo) ListMembers(ctx context.Context, convID int64) ([]chat.Member, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT conversation_id, user_id, role, last_read_seq, joined_at
+		SELECT conversation_id, user_id, role, last_read_seq, joined_at, muted_until
 		FROM chat_members
 		WHERE conversation_id = $1
 		ORDER BY joined_at ASC, user_id ASC`, convID)
@@ -163,10 +174,20 @@ func (r *ChatPGRepo) ListMembers(ctx context.Context, convID int64) ([]chat.Memb
 	for rows.Next() {
 		var m chat.Member
 		var role string
-		if err := rows.Scan(&m.ConversationID, &m.UserID, &role, &m.LastReadSeq, &m.JoinedAt); err != nil {
+		var mutedUntil *time.Time
+		if err := rows.Scan(&m.ConversationID, &m.UserID, &role, &m.LastReadSeq,
+			&m.JoinedAt, &mutedUntil); err != nil {
 			return nil, err
 		}
 		m.Role = chat.Role(role)
+		// NULL 表示未禁言，转成零值——领域模型用零值表达「无」。
+		//
+		// 这行漏掉过一次：扫进了 mutedUntil 却忘了赋值，导致
+		// 单人禁言在 PG 后端完全不生效（内存实现是对的，测试没抓到）。
+		// 端到端验证才暴露出来。
+		if mutedUntil != nil {
+			m.MutedUntil = *mutedUntil
+		}
 		out = append(out, m)
 	}
 	return out, rows.Err()

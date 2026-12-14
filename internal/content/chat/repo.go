@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"time"
 
 	"nongyu-backend-plus/internal/pagination"
 )
@@ -55,7 +56,29 @@ type Repo interface {
 	// after 非零时只返回严格排在它之后的。调用方要「多取一条」判断是否还有下一页。
 	ListConversations(ctx context.Context, userID int64, after pagination.Cursor, limit int) ([]ConversationSummary, error)
 
-	// ---- 入群申请（migrations/0033）----
+	// ---- 群管理（migrations/0034）----
+
+	// SetMemberRole 修改成员角色。不存在返回 CodeNotFound。
+	//
+	// 转让群主是两次调用（原群主降级 + 新群主升级），由服务层在
+	// 同一事务语义下完成——但本接口不提供事务，所以服务层的顺序
+	// 必须是「先升新群主，再降原群主」，失败时不会出现无群主的群。
+	SetMemberRole(ctx context.Context, convID, userID int64, role Role) error
+
+	// SetConversationOwner 同步会话的 owner_id（转让群主时用）。
+	SetConversationOwner(ctx context.Context, convID, ownerID int64) error
+
+	// SetGroupMutedUntil 设置全群禁言截止时间（零值表示解除）。
+	SetGroupMutedUntil(ctx context.Context, convID int64, until time.Time) error
+
+	// SetMemberMutedUntil 设置单个成员的禁言截止时间（零值表示解除）。
+	SetMemberMutedUntil(ctx context.Context, convID, userID int64, until time.Time) error
+
+	// SetConversationDissolved 标记群解散（零值表示撤销解散）。
+	SetConversationDissolved(ctx context.Context, convID int64, at time.Time) error
+
+	// UpdateGroupInfo 改群名与公告。空串表示清空。
+	UpdateGroupInfo(ctx context.Context, convID int64, title, notice string) error
 
 	// SetJoinPolicy 修改群的加入策略。不存在返回 CodeNotFound。
 	SetJoinPolicy(ctx context.Context, convID int64, policy JoinPolicy) error
