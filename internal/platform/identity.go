@@ -31,6 +31,9 @@ type (
 	UserAdminRepo  = model.UserAdminRepo
 	UserListFilter = model.UserListFilter
 	UserListItem   = model.UserListItem
+
+	// 用户搜索（2026-12-14）。
+	UserSearchHit = model.UserSearchHit
 )
 
 // ── 常量转发 ──

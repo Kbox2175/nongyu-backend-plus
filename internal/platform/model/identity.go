@@ -71,6 +71,10 @@ type Profile struct {
 	QQ        string
 	AvatarURL string
 
+	// Searchable 表示该用户是否可被搜索命中（2026-12-14）。
+	// 默认 true；用户可在设置里关闭。关闭后不会被 /users/search 返回。
+	Searchable bool
+
 	// ── 农屿画像扩展（2026-12-11）────────────────────────────────
 	// 与上面 QQ/AvatarURL 同一分组：**只允许本人修改**，服务端同步不碰。
 	//
@@ -238,6 +242,27 @@ type ProfileRepo interface {
 	Upsert(ctx context.Context, p Profile) error
 	// ByUserID 读画像；不存在返回 ErrNotFound。
 	ByUserID(ctx context.Context, userID int64) (Profile, error)
+
+	// SearchUsers 按「昵称模糊 / 精确 id」搜可被搜索的用户（2026-12-14）。
+	//
+	// 返回顺序：先精确匹配 userID（当 query 是纯数字且命中），
+	// 其余按昵称匹配度排。只返回 searchable=true 的用户。
+	// limit 由调用方夹好。
+	SearchUsers(ctx context.Context, q string, limit int) ([]UserSearchHit, error)
+
+	// SetSearchable 设置「是否可被搜索」。用户不存在返回 ErrNotFound。
+	SetSearchable(ctx context.Context, userID int64, searchable bool) error
+}
+
+// UserSearchHit 是用户搜索结果的一行。
+type UserSearchHit struct {
+	UserID int64
+	// Nickname 已做过兜底（空则用「用户<id>」）。
+	Nickname string
+	// AvatarURL 是头像地址；无头像为空串。
+	AvatarURL string
+	// Exact 表示这是「纯数字精确匹配到 userId」的那一条——服务层据此排前面。
+	Exact bool
 }
 
 // LoginMethodRepo 是登录方式的持久化能力。

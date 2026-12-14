@@ -94,6 +94,17 @@ type Repo interface {
 	// SetJoinPolicy 修改群的加入策略。不存在返回 CodeNotFound。
 	SetJoinPolicy(ctx context.Context, convID int64, policy JoinPolicy) error
 
+	// ---- 搜索（migrations/0036）----
+
+	// SearchGroups 按「群名模糊 / 精确群 id」搜可被搜索的群。
+	//
+	// 只返回 type=group、searchable=true 且未解散的群。
+	// 排序：精确命中群 id 的排第一，其余按群名。
+	SearchGroups(ctx context.Context, q string, limit int) ([]GroupSearchHit, error)
+
+	// SetConversationSearchable 设置群是否可被搜索。不存在返回 CodeNotFound。
+	SetConversationSearchable(ctx context.Context, convID int64, searchable bool) error
+
 	// CreateJoinRequest 创建一条待处理申请。
 	//
 	// 同一个人对同一个群已有 pending 申请时返回已有的那条

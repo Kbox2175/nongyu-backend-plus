@@ -52,6 +52,14 @@ func (r l2Profiles) ByUserID(_ context.Context, id int64) (platform.Profile, err
 	return platform.Profile{}, platform.ErrNotFound
 }
 
+// SearchUsers 实现 platform.ProfileRepo（测试替身）。
+func (r l2Profiles) SearchUsers(context.Context, string, int) ([]platform.UserSearchHit, error) {
+	return nil, nil
+}
+
+// SetSearchable 实现 platform.ProfileRepo（测试替身）。
+func (r l2Profiles) SetSearchable(context.Context, int64, bool) error { return nil }
+
 type l2Methods struct{}
 
 func (l2Methods) Bind(_ context.Context, m platform.LoginMethod) (platform.LoginMethod, error) {
@@ -151,6 +159,14 @@ func (lfProfiles) Upsert(context.Context, platform.Profile) error { return nil }
 func (lfProfiles) ByUserID(context.Context, int64) (platform.Profile, error) {
 	return platform.Profile{}, platform.ErrNotFound
 }
+
+// SearchUsers 实现 platform.ProfileRepo（测试替身）。
+func (lfProfiles) SearchUsers(context.Context, string, int) ([]platform.UserSearchHit, error) {
+	return nil, nil
+}
+
+// SetSearchable 实现 platform.ProfileRepo（测试替身）。
+func (lfProfiles) SetSearchable(context.Context, int64, bool) error { return nil }
 
 // lfMethods 只对 password 方式返回一条「已设置」的记录（用明文当密文，
 // 配合下面的 identity Secrets 让 Open 原样返回）。

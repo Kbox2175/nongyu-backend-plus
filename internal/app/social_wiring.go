@@ -14,6 +14,7 @@ import (
 	"nongyu-backend-plus/internal/content/friend"
 	"nongyu-backend-plus/internal/content/post"
 	"nongyu-backend-plus/internal/content/qr"
+	identityuser "nongyu-backend-plus/internal/identity/user"
 	"nongyu-backend-plus/internal/platform"
 	redisx "nongyu-backend-plus/internal/platform/redis"
 	"nongyu-backend-plus/internal/server"
@@ -120,6 +121,17 @@ func assembleSocial(
 	chat.RegisterJoin(engine, chatSvc, currentUserIDOf)
 	// 群管理：管理员 / 禁言 / 转让 / 解散 / 改资料（migrations/0034）。
 	chat.RegisterGroupMgmt(engine, chatSvc, currentUserIDOf)
+	// 群搜索与「可被搜索」开关（migrations/0036）。
+	chat.RegisterSearch(engine, chatSvc, currentUserIDOf)
+
+	// 用户搜索：放在这里而不是 identity 的装配点，因为要注入 isFriend 判定
+	// （friendSvc 到这一步才装配好）。身份域本身不 import friend 域。
+	if id.userSvc != nil {
+		identityuser.RegisterSearch(engine, id.userSvc, server.CurrentUserID,
+			func(ctx context.Context, a, b int64) (bool, error) {
+				return friendSvc.AreFriends(ctx, a, b)
+			})
+	}
 
 	// 4. 二维码域（签发 / 解析）
 	//

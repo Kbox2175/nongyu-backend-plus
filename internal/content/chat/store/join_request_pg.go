@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,6 +44,68 @@ func (r *ChatPGRepo) SetJoinPolicy(ctx context.Context, convID int64, policy cha
 		return apperr.Errorf(apperr.CodeNotFound, "会话不存在")
 	}
 	return nil
+}
+
+// ── 群搜索（migrations/0036，2026-12-14）─────────────────────────────
+
+// SearchGroups 实现 chat.Repo。
+//
+// 排序：精确命中群 id 的排第一（q 是纯数字且该群存在且可搜），
+// 其余按群名。
+//
+// LIKE 通配符转义：用户输入 % 或 _ 不能当通配符用，否则搜 "%" 会返回全部。
+func (r *ChatPGRepo) SearchGroups(ctx context.Context, q string, limit int) ([]chat.GroupSearchHit, error) {
+	like := "%" + escapeLike(q) + "%"
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT c.id, c.title, c.owner_id,
+		       (SELECT count(*) FROM chat_members m WHERE m.conversation_id = c.id)::int AS member_count,
+		       (c.id::text = $1) AS exact
+		  FROM chat_conversations c
+		 WHERE c.type = 'group'
+		   AND c.searchable
+		   AND c.dissolved_at IS NULL
+		   AND (c.id::text = $1 OR c.title ILIKE $2 ESCAPE '\')
+		 ORDER BY exact DESC, c.title ASC, c.id ASC
+		 LIMIT $3`, q, like, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []chat.GroupSearchHit
+	for rows.Next() {
+		var h chat.GroupSearchHit
+		if err := rows.Scan(&h.ID, &h.Title, &h.OwnerID, &h.MemberCount, &h.Exact); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// SetConversationSearchable 实现 chat.Repo。
+func (r *ChatPGRepo) SetConversationSearchable(ctx context.Context, convID int64, searchable bool) error {
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE chat_conversations SET searchable = $2 WHERE id = $1`,
+		convID, searchable)
+	if err != nil {
+		return fmt.Errorf("store: 更新可搜索开关失败: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return apperr.Errorf(apperr.CodeNotFound, "会话不存在")
+	}
+	return nil
+}
+
+// escapeLike 转义 ILIKE 的通配符。
+//
+// 不转义的话：搜 "%" 会返回全部结果；搜 "a_b" 会把下划线当单字符通配。
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "%", `\%`)
+	s = strings.ReplaceAll(s, "_", `\_`)
+	return s
 }
 
 // CreateJoinRequest 实现 chat.Repo。

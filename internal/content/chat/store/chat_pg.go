@@ -30,7 +30,7 @@ func NewChatPGRepo(pool *pgxpool.Pool, now func() time.Time) *ChatPGRepo {
 
 const (
 	convColumns = `id, type, title, owner_id, last_seq, last_message_at, created_at,
-	               join_policy, notice, muted_until, dissolved_at`
+	               join_policy, notice, muted_until, dissolved_at, searchable`
 	msgColumns = `id, conversation_id, seq, sender_id, kind, body, attachment_key, client_msg_id, created_at, recalled_at`
 )
 
@@ -39,7 +39,7 @@ func scanConv(row pg.RowScanner) (*chat.Conversation, error) {
 	var typ, policy string
 	var mutedUntil, dissolvedAt *time.Time
 	if err := row.Scan(&c.ID, &typ, &c.Title, &c.OwnerID, &c.LastSeq, &c.LastMessageAt,
-		&c.CreatedAt, &policy, &c.Notice, &mutedUntil, &dissolvedAt); err != nil {
+		&c.CreatedAt, &policy, &c.Notice, &mutedUntil, &dissolvedAt, &c.Searchable); err != nil {
 		return nil, err
 	}
 	c.Type = chat.ConversationType(typ)

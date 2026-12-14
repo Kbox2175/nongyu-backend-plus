@@ -74,6 +74,43 @@ func (r pocProfileRepo) ByUserID(_ context.Context, id int64) (platform.Profile,
 	return platform.Profile{}, platform.ErrNotFound
 }
 
+// SearchUsers 实现 platform.ProfileRepo（测试替身：只按昵称包含做最小匹配）。
+func (r pocProfileRepo) SearchUsers(_ context.Context, q string, limit int) ([]platform.UserSearchHit, error) {
+	var out []platform.UserSearchHit
+	for id, p := range r.profiles {
+		if p.Searchable && strings.Contains(p.Nickname, q) {
+			out = append(out, platform.UserSearchHit{
+				UserID: id, Nickname: p.Nickname, AvatarURL: p.AvatarURL,
+				Exact: id == parseIntSafe(q),
+			})
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// SetSearchable 实现 platform.ProfileRepo。
+func (r pocProfileRepo) SetSearchable(_ context.Context, id int64, searchable bool) error {
+	p, ok := r.profiles[id]
+	if !ok {
+		return platform.ErrNotFound
+	}
+	p.Searchable = searchable
+	r.profiles[id] = p
+	return nil
+}
+
+// parseIntSafe 把纯数字串解析为 int64，失败返回 0（测试替身用）。
+func parseIntSafe(s string) int64 {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 type pocSessionStore struct{ sessions map[string]platform.Session }
 
 func (s pocSessionStore) CreateSession(context.Context, platform.Session) error { return nil }

@@ -39,6 +39,14 @@ func (r *recordingProfiles) ByUserID(context.Context, int64) (model.Profile, err
 	return r.existing, nil
 }
 
+// SearchUsers 实现 platform.ProfileRepo（测试替身）。
+func (r *recordingProfiles) SearchUsers(context.Context, string, int) ([]platform.UserSearchHit, error) {
+	return nil, nil
+}
+
+// SetSearchable 实现 platform.ProfileRepo（测试替身）。
+func (r *recordingProfiles) SetSearchable(context.Context, int64, bool) error { return nil }
+
 // newExtrasSvc 造一个可验证写入结果的 Service。
 func newExtrasSvc(t *testing.T) (*user.Service, *recordingProfiles) {
 	t.Helper()

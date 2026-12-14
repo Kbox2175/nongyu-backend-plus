@@ -99,6 +99,10 @@ func (r *ChatMemoryRepo) CreateGroup(_ context.Context, ownerID int64, title str
 		OwnerID:       ownerID,
 		LastMessageAt: now,
 		CreatedAt:     now,
+		// 群默认可被搜索（与 PG 的 DEFAULT true 对齐）。
+		// 漏设会与 PG 行为不一致：PG 靠列默认值 true，内存侧若零值 false
+		// 就会出现「测试通过但线上搜不到」。
+		Searchable: true,
 	}
 	r.convs[conv.ID] = conv
 	ms := map[int64]*chat.Member{

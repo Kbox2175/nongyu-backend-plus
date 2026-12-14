@@ -90,6 +90,31 @@ func (r *zzIdProfiles) ByUserID(_ context.Context, id int64) (platform.Profile, 
 	return platform.Profile{}, platform.ErrNotFound
 }
 
+// SearchUsers 实现 platform.ProfileRepo（测试替身，最小匹配）。
+func (r *zzIdProfiles) SearchUsers(_ context.Context, q string, limit int) ([]platform.UserSearchHit, error) {
+	var out []platform.UserSearchHit
+	for id, p := range r.m {
+		if p.Searchable && strings.Contains(p.Nickname, q) {
+			out = append(out, platform.UserSearchHit{UserID: id, Nickname: p.Nickname, AvatarURL: p.AvatarURL})
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// SetSearchable 实现 platform.ProfileRepo。
+func (r *zzIdProfiles) SetSearchable(_ context.Context, id int64, searchable bool) error {
+	p, ok := r.m[id]
+	if !ok {
+		return platform.ErrNotFound
+	}
+	p.Searchable = searchable
+	r.m[id] = p
+	return nil
+}
+
 // zzIdMethods 实现 platform.LoginMethodRepo；忠实复现 (user_id,kind) / (kind,identifier)
 // 两条唯一约束，以及 UpdateSecret 找不到行时返回 ErrNotFound 的语义。
 type zzIdMethods struct{ rows []platform.LoginMethod }

@@ -5,6 +5,8 @@ package store
 import (
 	"context"
 	"sort"
+	"strconv"
+	"strings"
 
 	"nongyu-backend-plus/internal/apperr"
 	"nongyu-backend-plus/internal/content/chat"
@@ -19,6 +21,58 @@ func (r *ChatMemoryRepo) SetJoinPolicy(_ context.Context, convID int64, policy c
 		return apperr.Errorf(apperr.CodeNotFound, "会话不存在")
 	}
 	conv.JoinPolicy = policy
+	return nil
+}
+
+// ── 群搜索（migrations/0036，2026-12-14）─────────────────────────────
+
+// SearchGroups 实现 chat.Repo。
+//
+// 与 PG 同语义：只搜 type=group、searchable、未解散；
+// 精确命中群 id 的排第一，其余按群名。
+func (r *ChatMemoryRepo) SearchGroups(_ context.Context, q string, limit int) ([]chat.GroupSearchHit, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []chat.GroupSearchHit
+	for _, c := range r.convs {
+		if c.Type != chat.TypeGroup || !c.Searchable || c.Dissolved() {
+			continue
+		}
+		exact := strconv.FormatInt(c.ID, 10) == q
+		if !exact && !strings.Contains(c.Title, q) {
+			continue
+		}
+		members := 0
+		for _, m := range r.members[c.ID] {
+			_ = m
+			members++
+		}
+		out = append(out, chat.GroupSearchHit{
+			ID: c.ID, Title: c.Title, OwnerID: c.OwnerID, MemberCount: members, Exact: exact,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Exact != out[j].Exact {
+			return out[i].Exact
+		}
+		return out[i].Title < out[j].Title
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// SetConversationSearchable 实现 chat.Repo。
+func (r *ChatMemoryRepo) SetConversationSearchable(_ context.Context, convID int64, searchable bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	conv, ok := r.convs[convID]
+	if !ok {
+		return apperr.Errorf(apperr.CodeNotFound, "会话不存在")
+	}
+	conv.Searchable = searchable
 	return nil
 }
 

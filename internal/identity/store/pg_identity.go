@@ -320,6 +320,63 @@ func (s *PGIdentityStore) ByUserID(ctx context.Context, userID int64) (model.Pro
 	return p, nil
 }
 
+// ── 搜索与可搜索开关（2026-12-14）────────────────────────────────────────
+
+// SearchUsers 实现 model.ProfileRepo。
+//
+// 排序：
+//  1. 精确匹配 userId（仅当 q 是纯数字且该用户存在且可搜）
+//  2. 昵称 ILIKE 模糊匹配
+//
+// 用一条 SQL 的两个部分拼起来：UNION 精确命中与模糊命中，再按
+// 「精确优先」排序。也可以分成两条查询，但那样要处理「精确命中也在
+// 模糊结果里」的去重——一条 SQL 里用 LEFT JOIN 更好写。
+func (s *PGIdentityStore) SearchUsers(ctx context.Context, q string, limit int) ([]model.UserSearchHit, error) {
+	like := "%" + escapeLike(q) + "%"
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.user_id, p.nickname, p.avatar_url,
+		       (p.user_id::text = $1) AS exact
+		  FROM user_profiles p
+		 WHERE p.searchable
+		   AND (p.user_id::text = $1 OR p.nickname ILIKE $2 ESCAPE '\')
+		 ORDER BY exact DESC, p.nickname ASC, p.user_id ASC
+		 LIMIT $3`, q, like, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []model.UserSearchHit
+	for rows.Next() {
+		var h model.UserSearchHit
+		if err := rows.Scan(&h.UserID, &h.Nickname, &h.AvatarURL, &h.Exact); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// SetSearchable 实现 model.ProfileRepo。
+func (s *PGIdentityStore) SetSearchable(ctx context.Context, userID int64, searchable bool) error {
+	// 画像行可能还没建（新用户未填任何资料）——先保证行存在再改。
+	// 用 INSERT ... ON CONFLICT 一步到位，避免「先查再插」的竞态。
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO user_profiles (user_id, searchable) VALUES ($1, $2)
+		ON CONFLICT (user_id) DO UPDATE SET searchable = EXCLUDED.searchable`,
+		userID, searchable)
+	return err
+}
+
+// escapeLike 转义 ILIKE 的通配符，避免用户输入 % 或 _ 变成「匹配全部」。
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "%", `\%`)
+	s = strings.ReplaceAll(s, "_", `\_`)
+	return s
+}
+
 // ── model.LoginMethodRepo ───────────────────────────────────────────────
 
 // Bind 实现 model.LoginMethodRepo。

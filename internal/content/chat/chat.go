@@ -98,6 +98,19 @@ type Conversation struct {
 	// 软删：误解散不可恢复是事故，且解散的群可能涉及举报，
 	// 需要事后查证。硬删会把证据一起抹掉。
 	DissolvedAt time.Time
+	// Searchable 表示该群是否可被群搜索命中（2026-12-14）。
+	// 默认 true；群主/管理员可关闭。单聊恒为 false（不会被搜到）。
+	Searchable bool
+}
+
+// GroupSearchHit 是群搜索结果的一行（仓储层返回的原始形状）。
+type GroupSearchHit struct {
+	ID          int64
+	Title       string
+	OwnerID     int64
+	MemberCount int
+	// Exact 表示这是「纯数字精确匹配到群 id」的那一条。
+	Exact bool
 }
 
 // Muted 判断群当前是否处于全群禁言状态。
