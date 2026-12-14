@@ -865,7 +865,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	if moderationWordCache != nil {
 		chatModeration = postModeration{inner: moderationWordCache}
 	}
-	if err := assembleSocial(cfg, engine, id, repos, &d, httpStack, clock, objectStore, logger, chatModeration); err != nil {
+	if err := assembleSocial(cfg, engine, id, repos, &d, httpStack, clock, objectStore, logger, chatModeration, postSvc); err != nil {
 		return d, err
 	}
 

@@ -66,6 +66,8 @@ func (l2Methods) Bind(_ context.Context, m platform.LoginMethod) (platform.Login
 	return m, nil
 }
 
+func (r l2Profiles) SetPublicFields(context.Context, int64, []string) error { return nil }
+
 func (l2Methods) ByIdentifier(context.Context, platform.LoginMethodKind, string) (platform.LoginMethod, error) {
 	return platform.LoginMethod{}, platform.ErrNotFound
 }
@@ -175,6 +177,8 @@ type lfMethods struct{}
 func (lfMethods) Bind(_ context.Context, m platform.LoginMethod) (platform.LoginMethod, error) {
 	return m, nil
 }
+
+func (r lfProfiles) SetPublicFields(context.Context, int64, []string) error { return nil }
 
 func (lfMethods) ByIdentifier(context.Context, platform.LoginMethodKind, string) (platform.LoginMethod, error) {
 	return platform.LoginMethod{}, platform.ErrNotFound

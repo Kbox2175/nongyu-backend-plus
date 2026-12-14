@@ -296,26 +296,36 @@ func (s *PGIdentityStore) Upsert(ctx context.Context, p model.Profile) error {
 // ByUserID 实现 model.ProfileRepo。
 func (s *PGIdentityStore) ByUserID(ctx context.Context, userID int64) (model.Profile, error) {
 	var p model.Profile
+	// id_card_suffix4 是**可空列**（char(4)，没走过身份证认证的用户为 NULL）。
+	// 直接扫进 string 会在 NULL 上失败（"cannot scan NULL into *string"）——
+	// 那会让「看任何没做过身份证认证的用户资料」变成 500。
+	// 用 *string 扫再转空串。
+	var idCardSuffix4 *string
 	err := s.pool.QueryRow(ctx, `
 		SELECT user_id, name, id_card_sealed, id_card_suffix4, college, major, class_name, grade,
 		       qq, avatar_url, exam_no, gender, study_duration, education_level, new_major,
 		       new_class_name, enrollment_status, enrollment_date, nation, political_status,
 		       home_address, train_station, personal_phone, home_phone, specialty,
 		       nickname, email, birthday, avatar_source_url,
-		       cover_url, badge, public_tags, updated_at
+		       cover_url, badge, public_tags, updated_at,
+		       searchable, public_fields
 		  FROM user_profiles WHERE user_id = $1`, userID,
-	).Scan(&p.UserID, &p.Name, &p.IDCardSealed, &p.IDCardSuffix4,
+	).Scan(&p.UserID, &p.Name, &p.IDCardSealed, &idCardSuffix4,
 		&p.College, &p.Major, &p.ClassName, &p.Grade,
 		&p.QQ, &p.AvatarURL, &p.ExamNo, &p.Gender, &p.StudyDuration, &p.EducationLevel, &p.NewMajor,
 		&p.NewClassName, &p.EnrollmentStatus, &p.EnrollmentDate, &p.Nation, &p.PoliticalStatus,
 		&p.HomeAddress, &p.TrainStation, &p.PersonalPhone, &p.HomePhone, &p.Specialty,
 		&p.Nickname, &p.Email, &p.Birthday, &p.AvatarSourceURL,
-		&p.CoverURL, &p.Badge, &p.PublicTags, &p.UpdatedAt)
+		&p.CoverURL, &p.Badge, &p.PublicTags, &p.UpdatedAt,
+		&p.Searchable, &p.PublicFields)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Profile{}, model.ErrNotFound
 	}
 	if err != nil {
 		return model.Profile{}, err
+	}
+	if idCardSuffix4 != nil {
+		p.IDCardSuffix4 = *idCardSuffix4
 	}
 	return p, nil
 }
@@ -366,6 +376,22 @@ func (s *PGIdentityStore) SetSearchable(ctx context.Context, userID int64, searc
 		INSERT INTO user_profiles (user_id, searchable) VALUES ($1, $2)
 		ON CONFLICT (user_id) DO UPDATE SET searchable = EXCLUDED.searchable`,
 		userID, searchable)
+	return err
+}
+
+// SetPublicFields 实现 model.ProfileRepo。
+//
+// 与 SetSearchable 同样用 INSERT ... ON CONFLICT：画像行可能还没建。
+func (s *PGIdentityStore) SetPublicFields(ctx context.Context, userID int64, fields []string) error {
+	// 空切片不能传 nil：传 nil 时 pgx 会写成 NULL，而列是 NOT NULL。
+	// 用空数组而不是 NULL：语义上「没选任何字段」就是空集。
+	if fields == nil {
+		fields = []string{}
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO user_profiles (user_id, public_fields) VALUES ($1, $2)
+		ON CONFLICT (user_id) DO UPDATE SET public_fields = EXCLUDED.public_fields`,
+		userID, fields)
 	return err
 }
 

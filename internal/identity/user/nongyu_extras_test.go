@@ -63,6 +63,9 @@ func newExtrasSvc(t *testing.T) (*user.Service, *recordingProfiles) {
 	return svc, repo
 }
 
+// SetPublicFields 实现 platform.ProfileRepo（测试替身）。
+func (r *recordingProfiles) SetPublicFields(context.Context, int64, []string) error { return nil }
+
 // nil 指针 = 不改：封面/称号/标签都保持原值。
 func TestUpdateExtras_NilKeepsExisting(t *testing.T) {
 	svc, repo := newExtrasSvc(t)

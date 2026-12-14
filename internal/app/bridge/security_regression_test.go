@@ -115,6 +115,9 @@ func (r *zzIdProfiles) SetSearchable(_ context.Context, id int64, searchable boo
 	return nil
 }
 
+// SetPublicFields 实现 platform.ProfileRepo（测试替身）。
+func (r *zzIdProfiles) SetPublicFields(context.Context, int64, []string) error { return nil }
+
 // zzIdMethods 实现 platform.LoginMethodRepo；忠实复现 (user_id,kind) / (kind,identifier)
 // 两条唯一约束，以及 UpdateSecret 找不到行时返回 ErrNotFound 的语义。
 type zzIdMethods struct{ rows []platform.LoginMethod }

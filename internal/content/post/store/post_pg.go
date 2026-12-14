@@ -412,6 +412,86 @@ func (r *PostPGRepo) ListByAuthor(ctx context.Context, authorID int64, board pos
 	return r.listPosts(ctx, after, limit, string(board), authorID, false, "")
 }
 
+// ListPublicByAuthor 实现 post.Repo（别人的主页看他的公开帖）。
+//
+// 只取 published 且**非匿名**的：
+//   - 待审/已拒不该被别人看到；
+//   - 匿名帖对外不展示作者，不能出现在「某人的帖子」里——
+//     否则用户主页就把匿名帖给「归到人头上」了。
+func (r *PostPGRepo) ListPublicByAuthor(ctx context.Context, authorID int64, board post.Board, after post.PageCursor, limit int) ([]*post.Post, error) {
+	if authorID <= 0 {
+		return []*post.Post{}, nil
+	}
+	return r.listPostsPublicByAuthor(ctx, after, limit, string(board), authorID)
+}
+
+// AuthorPublicStats 实现 post.Repo。
+//
+// 聚合该作者的 published 且非匿名帖；空作者返回零值（不是错误）。
+func (r *PostPGRepo) AuthorPublicStats(ctx context.Context, authorID int64) (post.AuthorStats, error) {
+	var s post.AuthorStats
+	if authorID <= 0 {
+		return s, nil
+	}
+	err := r.pool.QueryRow(ctx, `
+		SELECT count(*), COALESCE(sum(click_count), 0),
+		       COALESCE(sum(like_count), 0), COALESCE(sum(favorite_count), 0)
+		  FROM posts
+		 WHERE author_id = $1
+		   AND deleted_at IS NULL
+		   AND status = 'published'
+		   AND anonymous = FALSE`, authorID).
+		Scan(&s.PostCount, &s.ClickCount, &s.LikeCount, &s.FavoriteCount)
+	if err != nil {
+		return post.AuthorStats{}, err
+	}
+	return s, nil
+}
+
+// listPostsPublicByAuthor 与 listPosts 同构，多一个 anonymous = false 条件。
+//
+// 单独写一份而不是给 listPosts 加参数：那个函数已有 4 个可选条件
+// （board/authorID/onlyPublished/status），再加一个 anonymous 参数会让
+// 调用点难以看出到底筛了什么——而这几个都是隐私条件，漏一个就是越权。
+func (r *PostPGRepo) listPostsPublicByAuthor(ctx context.Context, after post.PageCursor, limit int, board string, authorID int64) ([]*post.Post, error) {
+	sql := `SELECT ` + postColumns + ` FROM posts
+	         WHERE deleted_at IS NULL
+	           AND status = 'published'
+	           AND anonymous = FALSE
+	           AND ($1 = '' OR board = $1)
+	           AND author_id = $2`
+	args := []any{board, authorID}
+
+	if !after.Zero() {
+		sql += `
+	           AND (published_at, id) < ($3, $4)`
+		args = append(args, after.PublishedAt, after.ID)
+	}
+	sql += `
+	         ORDER BY published_at DESC, id DESC`
+	if limit > 0 {
+		sql += `
+	         LIMIT $` + strconv.Itoa(len(args)+1)
+		args = append(args, limit)
+	}
+
+	rows, err := r.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*post.Post, 0)
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // listPosts 是 List / ListAll / ListByAuthor 的共用实现。
 //
 // 三个可选条件都用「参数恒在、条件恒写」的方式承载：

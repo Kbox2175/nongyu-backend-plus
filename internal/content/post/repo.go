@@ -52,6 +52,24 @@ type Repo interface {
 	// 用户可见的隐私边界。方法名把「这是谁的列表」写进签名，调用方不可能
 	// 因为漏传参数而越界。
 	ListByAuthor(ctx context.Context, authorID int64, board Board, after PageCursor, limit int) ([]*Post, error)
+
+	// ListPublicByAuthor 返回某作者的**公开**帖子（别人看他的主页用）
+	// （2026-12-14）。
+	//
+	// 与 ListByAuthor 的区别（这是隐私边界，不是画蛇添足）：
+	//   - ListByAuthor（我的帖子）：作者本人看自己，含待审/已拒、含匿名帖；
+	//   - ListPublicByAuthor（他的主页）：别人看，只要 published 且
+	//     **非匿名**——匿名帖对外不展示作者，所以不能出现在「某人的帖子」里。
+	//
+	// 单列方法而不是给 ListByAuthor 加参数：这几个条件是**隐私判定**，
+	// 写在方法名里调用方无法漏传（传错就直接越权）。
+	ListPublicByAuthor(ctx context.Context, authorID int64, board Board, after PageCursor, limit int) ([]*Post, error)
+
+	// AuthorPublicStats 返回某作者**公开帖子**的互动总量（2026-12-14）。
+	//
+	// 只统计 published 且非匿名帖：匿名帖若计入，别人看他的统计数字
+	// 就能反推出「他匿名发了东西」，等于把匿名揭开。
+	AuthorPublicStats(ctx context.Context, authorID int64) (AuthorStats, error)
 	// MarkDeleted 软删帖子（幂等）。
 	MarkDeleted(ctx context.Context, id int64, at time.Time) error
 

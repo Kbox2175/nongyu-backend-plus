@@ -26,6 +26,8 @@ func RegisterPublic(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	}
 	r.GET("/posts", listHandler(svc, userIDOf))
 	r.GET("/posts/:id", getHandler(svc, userIDOf))
+	// 某用户的公开帖子（2026-12-14）。
+	r.GET("/users/:id/posts", listPublicByAuthorHandler(svc))
 }
 
 // RegisterSession 挂载需要会话的写路由。
@@ -205,6 +207,54 @@ func typeRulesHandler(svc *Service) gin.HandlerFunc {
 }
 
 // ---------- 读者侧 ----------
+
+// listPublicByAuthorHandler 是 GET /users/:id/posts：看某位用户的公开帖子。
+//
+// 只返回 published 且**非匿名**的帖子（匿名帖对外不展示作者，
+// 不能出现在「某人的帖子」里）。与 /posts?mine=true（我的帖子）不同：
+// 那个含待审/已拒与匿名帖，只有作者本人能看。
+func listPublicByAuthorHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		authorID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || authorID <= 0 {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "用户 id 非法"))
+			return
+		}
+		limit, err := parseLimit(c.Query("limit"))
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		var board Board
+		if raw := c.Query("board"); raw != "" {
+			b, verr := ValidateBoard(raw)
+			if verr != nil {
+				apperr.WriteGin(c, verr)
+				return
+			}
+			board = b
+		}
+		after, err := decodeCursor(c.Query("cursor"))
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+
+		res, err := svc.ListPublicByAuthor(c.Request.Context(), authorID, board, after, limit)
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		out := listResponse{Items: make([]publicView, 0, len(res.Items))}
+		for _, p := range res.Items {
+			out.Items = append(out.Items, toPublic(p, 0))
+		}
+		if res.Next != nil {
+			out.Next = encodeCursor(*res.Next)
+		}
+		c.JSON(http.StatusOK, out)
+	}
+}
 
 func listHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {

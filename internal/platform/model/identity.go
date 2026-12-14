@@ -75,6 +75,13 @@ type Profile struct {
 	// 默认 true；用户可在设置里关闭。关闭后不会被 /users/search 返回。
 	Searchable bool
 
+	// PublicFields 是用户选择对外公开的资料字段名（2026-12-14）。
+	//
+	// 只对白名单内的字段生效（见 identity/user/publicfields.go）：
+	// 真名、身份证、邮箱、电话、住址等 PII 永远不在白名单里，
+	// 用户想开也开不了。空表示「全部可选字段都不公开」。
+	PublicFields []string
+
 	// ── 农屿画像扩展（2026-12-11）────────────────────────────────
 	// 与上面 QQ/AvatarURL 同一分组：**只允许本人修改**，服务端同步不碰。
 	//
@@ -252,6 +259,10 @@ type ProfileRepo interface {
 
 	// SetSearchable 设置「是否可被搜索」。用户不存在返回 ErrNotFound。
 	SetSearchable(ctx context.Context, userID int64, searchable bool) error
+
+	// SetPublicFields 设置「允许公开的资料字段名」（整批替换）。
+	// 用户不存在返回 ErrNotFound。
+	SetPublicFields(ctx context.Context, userID int64, fields []string) error
 }
 
 // UserSearchHit 是用户搜索结果的一行。

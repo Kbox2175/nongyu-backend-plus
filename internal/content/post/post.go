@@ -172,6 +172,17 @@ type Post struct {
 	UpdatedAt time.Time
 }
 
+// AuthorStats 是某作者公开帖子的互动总量（2026-12-14）。
+//
+// 只统计 published 且非匿名帖：匿名帖若计入，别人看他的统计数字
+// 就能反推出「他匿名发了东西」，等于把匿名揭开。
+type AuthorStats struct {
+	PostCount     int `json:"postCount"`
+	ClickCount    int `json:"clickCount"`
+	LikeCount     int `json:"likeCount"`
+	FavoriteCount int `json:"favoriteCount"`
+}
+
 // Deleted 判断是否已软删。
 func (p *Post) Deleted() bool { return p != nil && p.DeletedAt != nil }
 

@@ -40,6 +40,9 @@ type Service struct {
 	users       platform.UserRepo
 	profiles    platform.ProfileRepo
 	objectStore platform.ObjectStore
+	// statsProvider 取某用户的公开帖统计（2026-12-14）。
+	// 由装配层注入（identity 不 import post 域）；nil 表示不提供统计。
+	statsProvider StatsProvider
 }
 
 // New 构造用户子域服务。

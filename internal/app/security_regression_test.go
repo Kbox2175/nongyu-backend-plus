@@ -102,6 +102,9 @@ func (r pocProfileRepo) SetSearchable(_ context.Context, id int64, searchable bo
 	return nil
 }
 
+// SetPublicFields 实现 platform.ProfileRepo（测试替身）。
+func (r pocProfileRepo) SetPublicFields(context.Context, int64, []string) error { return nil }
+
 // parseIntSafe 把纯数字串解析为 int64，失败返回 0（测试替身用）。
 func parseIntSafe(s string) int64 {
 	n, err := strconv.ParseInt(s, 10, 64)

@@ -42,6 +42,7 @@ func assembleSocial(
 	objectStore platform.ObjectStore,
 	logger *slog.Logger,
 	moderation postModeration,
+	postSvc *post.Service,
 ) error {
 	if cfg.AuthKey == "" {
 		logger.Warn("好友与聊天域端点未挂载：需要 AUTH_KEY 才能要求会话")
@@ -127,6 +128,21 @@ func assembleSocial(
 	// 用户搜索：放在这里而不是 identity 的装配点，因为要注入 isFriend 判定
 	// （friendSvc 到这一步才装配好）。身份域本身不 import friend 域。
 	if id.userSvc != nil {
+		// 公开帖统计：identity 不 import post 域，靠注入。
+		if postSvc != nil {
+			id.userSvc.BindStatsProvider(func(ctx context.Context, userID int64) (*identityuser.PublicStats, error) {
+				st, err := postSvc.AuthorPublicStats(ctx, userID)
+				if err != nil {
+					return nil, err
+				}
+				return &identityuser.PublicStats{
+					PostCount:     st.PostCount,
+					ClickCount:    st.ClickCount,
+					LikeCount:     st.LikeCount,
+					FavoriteCount: st.FavoriteCount,
+				}, nil
+			})
+		}
 		identityuser.RegisterSearch(engine, id.userSvc, server.CurrentUserID,
 			func(ctx context.Context, a, b int64) (bool, error) {
 				return friendSvc.AreFriends(ctx, a, b)

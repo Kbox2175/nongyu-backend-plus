@@ -37,6 +37,9 @@ func (f *fakeProfiles) SearchUsers(context.Context, string, int) ([]platform.Use
 // SetSearchable 实现 platform.ProfileRepo（测试替身）。
 func (f *fakeProfiles) SetSearchable(context.Context, int64, bool) error { return nil }
 
+// SetPublicFields 实现 platform.ProfileRepo（测试替身）。
+func (f *fakeProfiles) SetPublicFields(context.Context, int64, []string) error { return nil }
+
 // fakeUsers 已由 admin_test.go 定义，这里直接复用它（同包 _test 文件共享）。
 
 func newAdminSvcWithPII(t *testing.T) (*user.UserAdminService, *fakeProfiles, *[]string) {

@@ -84,13 +84,71 @@ type UserSearchResponse struct {
 // 由装配层注入（identity 域不 import friend 域）。
 type FriendChecker func(ctx context.Context, a, b int64) (bool, error)
 
-// RegisterSearch 把用户搜索与「可被搜索」开关挂到普通路由。
+// RegisterSearch 把用户搜索、公开资料与「可被搜索/可公开」开关挂到普通路由。
 //
 // 两个端点都只需要有效会话（全局中间件已保证）；身份从 context 取，
-// 只能改自己的 searchable。
+// 只能改自己的 searchable / public_fields。
+//
+// gin 路由注意：/users/search 与 /users/:id/nongyu 在同一段上，
+// 静态段 search 优先于参数段 :id —— 不会互相吞。
 func RegisterSearch(r gin.IRouter, svc *Service, ctxUserID CtxUserIDOf, isFriend FriendChecker) {
 	r.GET("/users/search", searchUsersHandler(svc, ctxUserID, isFriend))
+	r.GET("/users/:id/nongyu", publicProfileHandler(svc, ctxUserID, isFriend))
 	r.PUT("/identity/me/searchable", setSearchableHandler(svc, ctxUserID))
+	r.PUT("/identity/me/public-fields", setPublicFieldsHandler(svc, ctxUserID))
+}
+
+// publicProfileHandler 是 GET /users/:id/nongyu：看别人的公开农屿资料。
+//
+// **需要登录**（走全局会话中间件）——因为 isFriend 要知道「当前调用者是谁」，
+// 且本系统没有匿名访客的概念。
+func publicProfileHandler(svc *Service, ctxUserID CtxUserIDOf, isFriend FriendChecker) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		targetID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || targetID <= 0 {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "用户 id 非法"))
+			return
+		}
+		var friend bool
+		if isFriend != nil {
+			if meID, ok := ctxUserID(c); ok && meID != targetID {
+				if f, ferr := isFriend(c.Request.Context(), meID, targetID); ferr == nil {
+					friend = f
+				}
+			}
+		}
+		out, err := svc.PublicProfileOf(c.Request.Context(), targetID, friend)
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, out)
+	}
+}
+
+type setPublicFieldsRequest struct {
+	Fields []string `json:"fields"`
+}
+
+func setPublicFieldsHandler(svc *Service, ctxUserID CtxUserIDOf) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		me, ok := ctxUserID(c)
+		if !ok {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "请先登录"))
+			return
+		}
+		var req setPublicFieldsRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
+			return
+		}
+		fields, err := svc.SetPublicFields(c.Request.Context(), me, req.Fields)
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"fields": fields})
+	}
 }
 
 func searchUsersHandler(svc *Service, ctxUserID CtxUserIDOf, isFriend FriendChecker) gin.HandlerFunc {

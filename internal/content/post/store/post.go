@@ -168,6 +168,69 @@ func (r *PostMemoryRepo) ListByAuthor(_ context.Context, authorID int64, board p
 	return out, nil
 }
 
+// ListPublicByAuthor 实现 post.Repo（别人的主页看他的公开帖）。
+//
+// 与 ListByAuthor 的差别：只取 published 且**非匿名**的。
+// 匿名帖对外不展示作者，所以不能出现在「某人的帖子」里。
+func (r *PostMemoryRepo) ListPublicByAuthor(_ context.Context, authorID int64, board post.Board, after post.PageCursor, limit int) ([]*post.Post, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	out := make([]*post.Post, 0, len(r.posts))
+	for _, p := range r.posts {
+		if p.DeletedAt != nil {
+			continue
+		}
+		if p.AuthorID != authorID {
+			continue
+		}
+		if p.Status != post.StatusPublished {
+			continue
+		}
+		if p.Anonymous {
+			continue
+		}
+		if board != "" && p.Board != board {
+			continue
+		}
+		if !post.AfterCursor(p, after) {
+			continue
+		}
+		out = append(out, clonePost(p))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return post.LessForOrder(out[i], out[j]) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// AuthorPublicStats 实现 post.Repo（该作者公开帖的互动总量）。
+//
+// 与 PG 同口径：published 且非匿名；匿名帖若计入会反推匿名存在。
+func (r *PostMemoryRepo) AuthorPublicStats(_ context.Context, authorID int64) (post.AuthorStats, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var s post.AuthorStats
+	if authorID <= 0 {
+		return s, nil
+	}
+	for _, p := range r.posts {
+		if p.AuthorID != authorID || p.DeletedAt != nil {
+			continue
+		}
+		if p.Status != post.StatusPublished || p.Anonymous {
+			continue
+		}
+		s.PostCount++
+		s.ClickCount += p.ClickCount
+		s.LikeCount += p.LikeCount
+		s.FavoriteCount += p.FavoriteCount
+	}
+	return s, nil
+}
+
 // ListByDetail 实现 post.Repo（按 detail 字段精确匹配）。
 //
 // 匹配规则与 PG 版保持一致：**大小写不敏感**的字符串相等。

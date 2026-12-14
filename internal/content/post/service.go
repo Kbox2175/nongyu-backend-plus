@@ -1017,6 +1017,36 @@ func (s *Service) List(ctx context.Context, board Board, authorID int64, after P
 	return assembleList(rows, limit), nil
 }
 
+// AuthorPublicStats 返回某作者公开帖的互动总量（供用户主页展示）。
+//
+// 只统计 published 且非匿名帖（见 repo.AuthorPublicStats 的说明：
+// 匿名帖若计入，看统计数字就能反推出「他匿名发了东西」）。
+func (s *Service) AuthorPublicStats(ctx context.Context, authorID int64) (AuthorStats, error) {
+	if authorID <= 0 {
+		return AuthorStats{}, nil
+	}
+	return s.repo.AuthorPublicStats(ctx, authorID)
+}
+
+// ListPublicByAuthor 返回某用户的**公开**帖子（别人看他的主页用）。
+//
+// 只含 published 且非匿名——见 repo.ListPublicByAuthor 的说明。
+// 不走缓存：
+//   - 与「我的帖子」缓存键不同（同一个 authorID，条件差一个 anonymous），
+//     共用键会串数据；
+//   - 访问量远低于公开列表，加缓存的收益不够抵一次串数据的风险。
+func (s *Service) ListPublicByAuthor(ctx context.Context, authorID int64, board Board, after PageCursor, limit int) (ListResult, error) {
+	if authorID <= 0 {
+		return ListResult{Items: []*Post{}}, nil
+	}
+	limit = normalizeLimit(limit)
+	rows, err := s.repo.ListPublicByAuthor(ctx, authorID, board, after, limit)
+	if err != nil {
+		return ListResult{}, err
+	}
+	return assembleList(rows, limit), nil
+}
+
 // assembleList 从「已按序、已截断到 limit」的行组装列表结果与下一个游标。
 func assembleList(rows []*Post, limit int) ListResult {
 	var next *PageCursor
