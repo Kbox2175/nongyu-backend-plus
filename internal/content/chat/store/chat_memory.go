@@ -25,7 +25,10 @@ type ChatMemoryRepo struct {
 	members     map[int64]map[int64]*chat.Member // convID -> userID -> Member
 	messages    map[int64][]*chat.Message        // convID -> 按 seq 升序追加
 	clientMsgIx map[string]*chat.Message         // "<convID>:<senderID>:<clientMsgID>" -> Message
-	nowFn       func() time.Time
+	// 入群申请（migrations/0033）。
+	nextJoinID int64
+	joinReqs   map[int64]*chat.JoinRequest
+	nowFn      func() time.Time
 }
 
 // NewChatMemoryRepo 构造内存聊天仓储。now 可为 nil（默认 time.Now）。
@@ -39,6 +42,7 @@ func NewChatMemoryRepo(now func() time.Time) *ChatMemoryRepo {
 		members:     map[int64]map[int64]*chat.Member{},
 		messages:    map[int64][]*chat.Message{},
 		clientMsgIx: map[string]*chat.Message{},
+		joinReqs:    map[int64]*chat.JoinRequest{},
 		nowFn:       now,
 	}
 }

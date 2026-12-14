@@ -69,6 +69,9 @@ type Service struct {
 	userExists UserExistsFunc
 	objects    platform.ObjectStore
 	bus        Bus
+	// qrIssuer 是二维码签发能力（见 join.go 的 QRIssuer）。
+	// 为 nil 时群码端点返回「能力未启用」，其余功能不受影响。
+	qrIssuer QRIssuer
 }
 
 // New 构造 Service。
@@ -91,6 +94,41 @@ func notFound() error {
 }
 
 // ---------- 会话 ----------
+
+// ConversationByID 取会话元信息，**不做成员校验**。
+//
+// 仅供装配层的扫码解析使用：扫码时调用方还不是群成员，
+// 但需要展示「群名 + 人数」让用户决定要不要进。
+//
+// 刻意不暴露给 HTTP 层：这个入口绕过所有权限判断，
+// 一旦被业务 handler 直接调用就是越权。它只在进程内被解析器使用，
+// 且解析器只取 Title 与人数，不返回消息内容。
+func (s *Service) ConversationByID(ctx context.Context, convID int64) (*Conversation, error) {
+	if convID <= 0 {
+		return nil, notFound()
+	}
+	return s.repo.GetConversation(ctx, convID)
+}
+
+// MemberCount 返回群成员数（不做成员校验，理由同上）。
+func (s *Service) MemberCount(ctx context.Context, convID int64) (int, error) {
+	members, err := s.repo.ListMembers(ctx, convID)
+	if err != nil {
+		return 0, err
+	}
+	return len(members), nil
+}
+
+// IsMember 判断某用户是否在会话里。
+//
+// 供扫码解析展示「已在群内」用；调用方是装配层的解析器。
+func (s *Service) IsMember(ctx context.Context, convID, userID int64) (bool, error) {
+	members, err := s.repo.ListMembers(ctx, convID)
+	if err != nil {
+		return false, err
+	}
+	return isMember(members, userID), nil
+}
 
 // OpenDirect 打开（必要时创建）我与 peer 的单聊，幂等。
 func (s *Service) OpenDirect(ctx context.Context, me, peer int64) (*ConversationView, error) {

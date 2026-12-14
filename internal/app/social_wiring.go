@@ -12,6 +12,7 @@ import (
 	"nongyu-backend-plus/internal/config"
 	"nongyu-backend-plus/internal/content/chat"
 	"nongyu-backend-plus/internal/content/friend"
+	"nongyu-backend-plus/internal/content/qr"
 	"nongyu-backend-plus/internal/platform"
 	redisx "nongyu-backend-plus/internal/platform/redis"
 	"nongyu-backend-plus/internal/server"
@@ -102,6 +103,21 @@ func assembleSocial(
 		Bus:         bus,
 	})
 	chat.Register(engine, chatSvc, hub, currentUserIDOf)
+	// 扫码加群与入群申请（migrations/0033）。
+	chat.RegisterJoin(engine, chatSvc, currentUserIDOf)
+
+	// 4. 二维码域（签发 / 解析）
+	//
+	// 解析后的「目标预览」由本层提供：qr 包不知道用户和群长什么样，
+	// 那是 friend / chat 的事。这样加新的目标类型只需加一个分支。
+	qrSvc := qr.New(qr.Options{Repo: repos.QR, Clock: clock.Now})
+	// 把二维码签发能力接给 chat：群码端点要用。
+	// 用窄接口注入，chat 不 import qr 包。
+	chatSvc.BindQRIssuer(qrSvc)
+	qr.RegisterSession(engine, qrSvc, currentUserIDOf,
+		qrTargetResolver(chatSvc, qrUserLookupFrom(id.store)),
+		qrRelationResolver(friendSvc, chatSvc),
+	)
 
 	logger.Info("好友与实时聊天域已装配：/friends* + /chat* + /chat/ws",
 		"bus", busKindLabel(cfg.RedisAddr))

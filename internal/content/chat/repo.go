@@ -55,6 +55,38 @@ type Repo interface {
 	// after 非零时只返回严格排在它之后的。调用方要「多取一条」判断是否还有下一页。
 	ListConversations(ctx context.Context, userID int64, after pagination.Cursor, limit int) ([]ConversationSummary, error)
 
+	// ---- 入群申请（migrations/0033）----
+
+	// SetJoinPolicy 修改群的加入策略。不存在返回 CodeNotFound。
+	SetJoinPolicy(ctx context.Context, convID int64, policy JoinPolicy) error
+
+	// CreateJoinRequest 创建一条待处理申请。
+	//
+	// 同一个人对同一个群已有 pending 申请时返回已有的那条
+	// （created=false），而不是报错——用户重复扫码不该看到失败。
+	CreateJoinRequest(ctx context.Context, convID, userID int64, message string) (req *JoinRequest, created bool, err error)
+
+	// ListJoinRequests 按 conversationID 或 userID 过滤（二选一，都用 0 表示不过滤），
+	// created_at 倒序。
+	//
+	// 传 conversationID 是「群主看本群待处理」，传 userID 是「我看自己发出的」。
+	ListJoinRequests(ctx context.Context, convID, userID int64, status JoinRequestStatus, limit int) ([]JoinRequest, error)
+
+	// FindJoinRequest 取单条。不存在返回 CodeNotFound。
+	FindJoinRequest(ctx context.Context, id int64) (*JoinRequest, error)
+
+	// HandleJoinRequest 原子地把 pending 改成 accepted/rejected 并记录处理人。
+	//
+	// **只对 pending 生效**：已经处理过的申请再处理一次返回 CodeValidationFailed，
+	// 避免「群主点了同意、管理员又点了拒绝」这种互相覆盖。
+	HandleJoinRequest(ctx context.Context, id, handledBy int64, status JoinRequestStatus) (*JoinRequest, error)
+
+	// CancelJoinRequest 申请人撤回自己的待处理申请。
+	//
+	// 只能撤回自己的、且只能撤回 pending：别人不能替你撤，
+	// 已处理的也不能撤（否则等于把已生效的决定抹掉）。
+	CancelJoinRequest(ctx context.Context, id, userID int64) error
+
 	// UnreadTotal 返回我所有会话未读数之和。
 	UnreadTotal(ctx context.Context, userID int64) (int64, error)
 }

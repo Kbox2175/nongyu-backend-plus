@@ -70,6 +70,47 @@ type Conversation struct {
 	LastSeq       int64
 	LastMessageAt time.Time
 	CreatedAt     time.Time
+	// JoinPolicy 决定扫码入群的行为：open 直接进，approval 需审批。
+	//
+	// 只对群有意义；单聊恒为 approval（实际上单聊不走加群流程）。
+	JoinPolicy JoinPolicy
+}
+
+// JoinPolicy 是群的加入策略。
+type JoinPolicy string
+
+const (
+	// JoinOpen 扫码直接进群。
+	JoinOpen JoinPolicy = "open"
+	// JoinApproval 扫码生成入群申请，等群主/管理员处理。
+	JoinApproval JoinPolicy = "approval"
+)
+
+// Valid 判断取值是否合法。
+func (p JoinPolicy) Valid() bool {
+	return p == JoinOpen || p == JoinApproval
+}
+
+// JoinRequestStatus 是入群申请的状态。
+type JoinRequestStatus string
+
+const (
+	JoinPending   JoinRequestStatus = "pending"
+	JoinAccepted  JoinRequestStatus = "accepted"
+	JoinRejected  JoinRequestStatus = "rejected"
+	JoinCancelled JoinRequestStatus = "cancelled"
+)
+
+// JoinRequest 是一条入群申请。
+type JoinRequest struct {
+	ID             int64
+	ConversationID int64
+	UserID         int64
+	Message        string
+	Status         JoinRequestStatus
+	HandledBy      int64
+	HandledAt      *time.Time
+	CreatedAt      time.Time
 }
 
 // Member 是会话成员。LastReadSeq 是该成员的已读位置。

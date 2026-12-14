@@ -23,6 +23,8 @@ import (
 	chatstore "nongyu-backend-plus/internal/content/chat/store"
 	friendstore "nongyu-backend-plus/internal/content/friend/store"
 	poststore "nongyu-backend-plus/internal/content/post/store"
+	"nongyu-backend-plus/internal/content/qr"
+	qrstore "nongyu-backend-plus/internal/content/qr/store"
 	"nongyu-backend-plus/internal/extras/about"
 	aboutstore "nongyu-backend-plus/internal/extras/about/store"
 	"nongyu-backend-plus/internal/extras/apikey"
@@ -73,6 +75,8 @@ type repoBundle struct {
 	Friends friend.Repo
 	// Chat 是实时聊天会话与消息。
 	Chat chat.Repo
+	// QR 是二维码 token（migrations/0033）。
+	QR qr.Repo
 	// Activities 是农屿活动与动态临时表。
 	Activities activity.Repo
 	// Mode 供日志与 /status 报告「现在到底用的哪套」。
@@ -97,6 +101,7 @@ func newRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, error)
 			Sites:         sitesstore.NewMemoryRepo(),
 			Friends:       friendstore.NewFriendMemoryRepo(now),
 			Chat:          chatstore.NewChatMemoryRepo(now),
+			QR:            qrstore.NewQRMemoryRepo(),
 			Activities:    activitystore.NewActivityMemoryRepo(now),
 			Mode:          storeModeMemory,
 		}, nil
