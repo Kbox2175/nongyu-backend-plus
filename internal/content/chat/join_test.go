@@ -234,6 +234,51 @@ func TestCancelJoinRequest_OnlyOwn(t *testing.T) {
 	}
 }
 
+// 改策略：仅群主可改，非法值被拒。
+func TestSetJoinPolicy_OnlyOwnerAndValid(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	ctx := context.Background()
+
+	convID := createGroupWithPolicy(t, svc, 1, chat.JoinApproval)
+
+	// 群主改成 open：成功。
+	if err := svc.SetJoinPolicy(ctx, 1, convID, chat.JoinOpen); err != nil {
+		t.Fatalf("群主改策略失败：%v", err)
+	}
+	// 验证真的生效：外部用户现在能直接进。
+	res, err := svc.JoinByID(ctx, 2, convID, "")
+	if err != nil {
+		t.Fatalf("加入失败：%v", err)
+	}
+	if res.Status != chat.JoinStatusJoined {
+		t.Fatalf("改成 open 后应直接进群，实际 %s", res.Status)
+	}
+
+	// 非群主改：失败。
+	if err := svc.SetJoinPolicy(ctx, 99, convID, chat.JoinApproval); err == nil {
+		t.Fatal("非群主不该能改策略")
+	}
+
+	// 非法值：失败。
+	if err := svc.SetJoinPolicy(ctx, 1, convID, chat.JoinPolicy("bogus")); err == nil {
+		t.Fatal("非法策略值应被拒")
+	}
+}
+
+// 单聊不能设加入策略。
+func TestSetJoinPolicy_DirectRejected(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	ctx := context.Background()
+
+	view, err := svc.OpenDirect(ctx, 1, 2)
+	if err != nil {
+		t.Fatalf("建单聊失败：%v", err)
+	}
+	if err := svc.SetJoinPolicy(ctx, 1, view.ID, chat.JoinOpen); err == nil {
+		t.Fatal("单聊不该能设加入策略")
+	}
+}
+
 // 群主看本群申请；非群主看本群申请应 404。
 func TestListJoinRequests_Permission(t *testing.T) {
 	svc, _, _ := newTestService(t)

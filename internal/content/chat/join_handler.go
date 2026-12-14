@@ -20,6 +20,8 @@ func RegisterJoin(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	r.POST("/chat/conversations/:id/join", joinByIDHandler(svc, userIDOf))
 	// 群二维码签发：群主可刷新，普通成员只能看当前码。
 	r.GET("/chat/conversations/:id/qr", issueGroupQRHandler(svc, userIDOf))
+	// 修改加入策略（仅群主）。建群时选 approval，后来想改 open 是正常演进。
+	r.PATCH("/chat/conversations/:id/join-policy", setJoinPolicyHandler(svc, userIDOf))
 	r.GET("/chat/join-requests", listJoinRequestsHandler(svc, userIDOf))
 	r.POST("/chat/join-requests/:id/accept", handleJoinRequestHandler(svc, userIDOf, true))
 	r.POST("/chat/join-requests/:id/reject", handleJoinRequestHandler(svc, userIDOf, false))
@@ -95,6 +97,35 @@ func issueGroupQRHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 			"code":      code,
 			"expiresAt": expiresAt.Format("2006-01-02T15:04:05Z07:00"),
 		})
+	}
+}
+
+type setJoinPolicyRequest struct {
+	JoinPolicy string `json:"joinPolicy"`
+}
+
+// setJoinPolicyHandler 修改群的加入策略（仅群主）。
+func setJoinPolicyHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		me, ok := requireUser(c, userIDOf)
+		if !ok {
+			return
+		}
+		convID, err := parsePositiveID(c.Param("id"))
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		var req setJoinPolicyRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
+			return
+		}
+		if err := svc.SetJoinPolicy(c.Request.Context(), me, convID, JoinPolicy(req.JoinPolicy)); err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"joinPolicy": req.JoinPolicy})
 	}
 }
 
