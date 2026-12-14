@@ -12,6 +12,7 @@ import (
 	"nongyu-backend-plus/internal/config"
 	"nongyu-backend-plus/internal/content/chat"
 	"nongyu-backend-plus/internal/content/friend"
+	"nongyu-backend-plus/internal/content/post"
 	"nongyu-backend-plus/internal/content/qr"
 	"nongyu-backend-plus/internal/platform"
 	redisx "nongyu-backend-plus/internal/platform/redis"
@@ -39,6 +40,7 @@ func assembleSocial(
 	clock platform.Clock,
 	objectStore platform.ObjectStore,
 	logger *slog.Logger,
+	moderation postModeration,
 ) error {
 	if cfg.AuthKey == "" {
 		logger.Warn("好友与聊天域端点未挂载：需要 AUTH_KEY 才能要求会话")
@@ -102,6 +104,17 @@ func assembleSocial(
 		ObjectStore: objectStore,
 		Bus:         bus,
 	})
+	// 敏感词审核：与帖子共用同一份词库缓存（不是新建一份）。
+	//
+	// chat 不 import post（架构约束），所以这里用适配器把
+	// post.ModeratorCache 的「帖子语义」转成 chat 的「能不能发」语义。
+	// 词库仍是同一份：管理端加词后，帖子和聊天同时生效。
+	if moderation.inner != nil {
+		chatSvc.BindModerator(moderation)
+		logger.Info("聊天敏感词审核已启用（与帖子共用词库）")
+	} else {
+		logger.Warn("聊天敏感词审核未启用：词库不可用（本地开发可忽略）")
+	}
 	chat.Register(engine, chatSvc, hub, currentUserIDOf)
 	// 扫码加群与入群申请（migrations/0033）。
 	chat.RegisterJoin(engine, chatSvc, currentUserIDOf)
@@ -221,4 +234,34 @@ func (a friendNotifyAdapter) Handle(ev friend.Event) {
 			Body:           "对方已同意你的好友申请",
 		})
 	}
+}
+
+// postModeration 把帖子域的审核器适配成聊天域要的接口。
+//
+// ## 为什么需要适配器而不是直接传
+//
+// 两个域的接口形状碰巧相同（都是「审核一段文本 → 判定」），但**语义相反**：
+//   - 帖子：审核通过 → published，命中 → pending（先发再审，作者自己看得见）
+//   - 聊天：审核通过 → 才允许发，命中 → 拒发（见 chat/moderation.go）
+//
+// 直接复用会让 chat 被迫理解 post 的 Status 枚举，而它根本不关心
+// 「帖子该处于哪个状态」。适配器把 post 的 Status 翻译成「要不要拦」。
+//
+// 词库仍然是同一份：管理端在词库页加词，帖子和聊天同时生效。
+type postModeration struct {
+	inner *post.ModeratorCache
+}
+
+// Check 实现 chat.Moderator。
+func (p postModeration) Check(text string) chat.ModerationResult {
+	if p.inner == nil {
+		return chat.ModerationResult{}
+	}
+	// 帖子审核器要 (title, body)；聊天没有标题，整段当 body。
+	// 传空 title 而不是把 text 复制两份——否则同一个词会命中两次，无意义。
+	res := p.inner.Check("", text)
+	if res.Status == post.StatusPending {
+		return chat.ModerationResult{Hit: true, Word: res.Hit}
+	}
+	return chat.ModerationResult{}
 }

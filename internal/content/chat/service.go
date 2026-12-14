@@ -72,6 +72,9 @@ type Service struct {
 	// qrIssuer 是二维码签发能力（见 join.go 的 QRIssuer）。
 	// 为 nil 时群码端点返回「能力未启用」，其余功能不受影响。
 	qrIssuer QRIssuer
+	// moderator 是敏感词审核器（见 moderation.go）。
+	// 为 nil 时不做审核（本地开发与测试不该因为缺词库就发不出消息）。
+	moderator Moderator
 }
 
 // New 构造 Service。
@@ -329,6 +332,16 @@ func (s *Service) Send(ctx context.Context, me, convID int64, in SendInput) (*Me
 	if err != nil {
 		return nil, err
 	}
+
+	// 敏感词审核：命中即拒发（见 moderation.go 对「拒发 vs 待审」的取舍）。
+	//
+	// 位置放在 validateSend 之后、限流之前：
+	//   - 之后：先保证 kind/长度合法，再做内容审核（审核要读 body）
+	//   - 之前：被审核拦下的消息不消耗用户配额
+	if err := s.checkModeration(body); err != nil {
+		return nil, err
+	}
+
 	if err := s.allow(ctx, SendLimitKey(me)); err != nil {
 		return nil, err
 	}

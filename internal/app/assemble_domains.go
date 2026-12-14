@@ -858,7 +858,14 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	}
 
 	// ── 好友与实时聊天域 ──────────────────────────────────────────
-	if err := assembleSocial(cfg, engine, id, repos, &d, httpStack, clock, objectStore, logger); err != nil {
+	//
+	// 把帖子域的词库缓存一并传进去：聊天与帖子共用同一份词库
+	// （管理端加词后两边同时生效），但接口由 social_wiring 的适配器转换。
+	var chatModeration postModeration
+	if moderationWordCache != nil {
+		chatModeration = postModeration{inner: moderationWordCache}
+	}
+	if err := assembleSocial(cfg, engine, id, repos, &d, httpStack, clock, objectStore, logger, chatModeration); err != nil {
 		return d, err
 	}
 
