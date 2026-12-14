@@ -18,6 +18,11 @@ const (
 )
 
 // clientFrame 是客户端 → 服务端 WebSocket 消息的信封。
+//
+// 发送与已读**只走这一条通道**：HTTP 那两条路径已移除（2026-12-14）。
+// 理由：实时消息本来就以 WS 为主，留两条写路径要维护两份错误映射、
+// 两份幂等语义，而收益只是「客户端可以不做 WS」——那类客户端
+// 本来也收不到实时消息，等于只做了一半。
 type clientFrame struct {
 	Type           string `json:"type"`
 	ConversationID int64  `json:"conversationId,omitempty"`
@@ -26,6 +31,13 @@ type clientFrame struct {
 	AttachmentKey  string `json:"attachmentKey,omitempty"`
 	ClientMsgID    string `json:"clientMsgId,omitempty"`
 	Seq            int64  `json:"seq,omitempty"`
+	// SinceSeq 仅 type=sync 使用：返回该会话里 seq > sinceSeq 的消息。
+	//
+	// 断线重连后客户端发这个帧补齐断连期间的消息，**不必再走 HTTP**。
+	// 传 0 表示从会话最早开始（客户端首次进入时用）。
+	SinceSeq int64 `json:"sinceSeq,omitempty"`
+	// Limit 仅 type=sync 使用：单次最多返回多少条（默认 100，上限 500）。
+	Limit int `json:"limit,omitempty"`
 }
 
 func wsHandler(svc *Service, hub *Hub, userIDOf UserIDFunc) gin.HandlerFunc {
@@ -136,6 +148,13 @@ func handleClientFrame(ctx context.Context, svc *Service, cn *conn, f clientFram
 		if _, err := svc.MarkRead(ctx, cn.uid, f.ConversationID, f.Seq); err != nil {
 			sendFrameError(cn, err, "")
 		}
+	case "sync":
+		// 断线重连补发：把 seq > sinceSeq 的消息一次性带回。
+		//
+		// 这是**替代 HTTP 拉取**的路径。之前客户端要靠
+		// GET /messages?afterSeq= 补齐，现在同一条 WS 就能做完，
+		// 客户端不需要为「补发」再维护一套 HTTP 调用与重试。
+		handleSyncFrame(ctx, svc, cn, f)
 	default:
 		cn.offerJSON(errorFrame{
 			Type:        EventError,
@@ -144,6 +163,33 @@ func handleClientFrame(ctx context.Context, svc *Service, cn *conn, f clientFram
 			ClientMsgID: f.ClientMsgID,
 		})
 	}
+}
+
+// handleSyncFrame 处理 type=sync：断线重连后补齐断连期间的消息。
+//
+// ## 为什么补发走 WS 而不是 HTTP
+//
+// 之前客户端靠 GET /messages?afterSeq= 补齐。但那条路径要客户端
+// 自己维护「哪些会话需要补、补到哪、失败怎么重试」，而且补发与
+// 实时消息走两条通道，顺序无法保证——补发的旧消息可能晚于
+// 新推的实时消息到达，客户端要自己做去重与排序。
+//
+// 现在补发与实时都在这条 WS 上，服务端保证：
+//   - 补发响应先入队，之后到达的实时消息排在它后面；
+//   - 客户端按 seq 排序即可，不需要跨通道协调。
+func handleSyncFrame(ctx context.Context, svc *Service, cn *conn, f clientFrame) {
+	msgs, hasMore, lastSeq, err := svc.SyncPage(ctx, cn.uid, f.ConversationID, f.SinceSeq, f.Limit)
+	if err != nil {
+		sendFrameError(cn, err, "")
+		return
+	}
+	cn.offerJSON(syncFrame{
+		Type:           EventSync,
+		ConversationID: f.ConversationID,
+		Messages:       msgs,
+		HasMore:        hasMore,
+		LastSeq:        lastSeq,
+	})
 }
 
 func sendFrameError(cn *conn, err error, clientMsgID string) {

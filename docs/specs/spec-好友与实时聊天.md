@@ -110,6 +110,7 @@ flowchart LR
 {"type":"send","conversationId":12,"kind":"text","body":"你好","clientMsgId":"c-1"}
 {"type":"send","conversationId":12,"kind":"image","attachmentKey":"chat/7/ab12.png","clientMsgId":"c-2"}
 {"type":"read","conversationId":12,"seq":34}
+{"type":"sync","conversationId":12,"sinceSeq":34,"limit":100}
 ```
 
 服务端 → 客户端：
@@ -119,16 +120,31 @@ flowchart LR
 {"type":"read","conversationId":12,"userId":9,"seq":35}
 {"type":"conversation","conversationId":12,"reason":"created|members_changed|removed"}
 {"type":"ack","clientMsgId":"c-1","message":{...}}
+{"type":"sync","conversationId":12,"messages":[...],"hasMore":false,"lastSeq":35}
 {"type":"error","code":"forbidden","message":"..","clientMsgId":"c-1"}
 {"type":"pong"}
 ```
+
+**`sync` 帧是断线重连的补发路径**（2026-12-14 起替代 HTTP `?afterSeq=`）：
+
+- `sinceSeq` 传客户端已收到的最大 seq，服务端返回 `seq > sinceSeq` 的消息；
+- `hasMore` 为真时，客户端带最新一条的 `seq` 再发一次 `sync`，直到为假；
+- `lastSeq` 是会话当前的 `last_seq`，客户端可据此更新「最新已同步位置」。
+
+补发与实时都在这条 WS 上，服务端保证补发响应先入队、之后到达的实时消息排在它后面。客户端按 `seq` 排序即可，不需要跨通道协调去重。
 
 > [!NOTE]
 > 握手靠 `Authorization` 头，面向原生 Android 客户端。浏览器的 `WebSocket` API 无法设置该头，如将来要支持 Web 端，需另行设计一次性 ticket，不要把长期令牌放进 URL。
 
 ### 4.5 端点（均需会话）
 
-`POST /chat/attachments`（multipart `file`，jpeg / png / gif / webp，≤ 5 MB）· `POST /chat/conversations/direct` · `POST /chat/conversations/group` · `GET /chat/conversations` · `GET /chat/conversations/:id` · `POST /chat/conversations/:id/members` · `DELETE /chat/conversations/:id/members/:userId`（`userId` 为自己即退群）· `GET /chat/conversations/:id/messages?beforeSeq|afterSeq`（二者互斥）· `POST /chat/conversations/:id/messages`（HTTP 发送，与 WS `send` 同语义）· `POST /chat/conversations/:id/read` · `GET /chat/unread-count` · `GET /chat/ws`。
+`POST /chat/attachments`（multipart `file`，jpeg / png / gif / webp，≤ 5 MB）· `POST /chat/conversations/direct` · `POST /chat/conversations/group` · `GET /chat/conversations` · `GET /chat/conversations/:id` · `POST /chat/conversations/:id/members` · `DELETE /chat/conversations/:id/members/:userId`（`userId` 为自己即退群）· `GET /chat/conversations/:id/messages?beforeSeq|afterSeq`（二者互斥）· `GET /chat/unread-count` · `GET /chat/ws`。
+
+> **发消息与标记已读只走 WebSocket**（2026-12-14 移除 `POST .../messages` 与 `POST .../read`）。
+>
+> 移除理由：实时消息本来就以 WS 为主，留两条写路径要维护两份错误映射、两份幂等语义、两份限流接线，收益只是「客户端可以不做 WS」——那类客户端本来也收不到实时消息，等于只做了一半。
+>
+> 断线重连的补发也改走 WS 的 `sync` 帧（见 4.4），客户端不需要为补发再维护一套 HTTP 调用与重试逻辑。
 
 图片消息读出时带 5 分钟 TTL 的预签名 `attachmentUrl`；URL 只随「成员可见的消息」下发。
 

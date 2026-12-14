@@ -50,6 +50,11 @@ const (
 	EventAck          = "ack"
 	EventPong         = "pong"
 	EventError        = "error"
+	// EventSync 是对 type=sync 请求的响应：一次性带回断连期间的消息。
+	//
+	// 单列一个事件类型而不是复用 message 逐条推：
+	// 客户端需要知道「这批补完了」，否则无法判断何时停止渲染骨架屏。
+	EventSync = "sync"
 
 	ReasonCreated        = "created"
 	ReasonMembersChanged = "members_changed"
@@ -63,6 +68,19 @@ type errorFrame struct {
 	Code        string `json:"code"`
 	Message     string `json:"message"`
 	ClientMsgID string `json:"clientMsgId,omitempty"`
+}
+
+// syncFrame 是 type=sync 的响应：断连期间的消息一次性带回。
+//
+// HasMore 为真表示还有更多：客户端应带最新一条的 seq 再发一次 sync，
+// 直到 HasMore 为假。这样单次响应不会被超长历史撑爆。
+type syncFrame struct {
+	Type           string        `json:"type"`
+	ConversationID int64         `json:"conversationId"`
+	Messages       []MessageView `json:"messages"`
+	HasMore        bool          `json:"hasMore"`
+	// LastSeq 是会话当前的 last_seq，客户端可据此更新「最新已同步位置」。
+	LastSeq int64 `json:"lastSeq"`
 }
 
 // MemoryBus 是进程内的 Bus：Publish 同步扇出给所有 handler。

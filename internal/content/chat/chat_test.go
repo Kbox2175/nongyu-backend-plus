@@ -380,12 +380,15 @@ func TestHTTP_Integration(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &conv)
 
 	// send 2 messages
+	//
+	// 发消息的 HTTP 路径已移除（2026-12-14），这里直接调 Service。
+	// WS 的 send 帧有独立的 WebSocket 测试覆盖（见 TestWS_*），
+	// 本用例关心的是「发完之后 HTTP 读侧（未读数 / 历史 / 同步）对不对」。
 	for i := 1; i <= 2; i++ {
-		sw := doReq(http.MethodPost, fmt.Sprintf("/chat/conversations/%d/messages", conv.ID), "1", map[string]any{
-			"kind": "text", "body": fmt.Sprintf("msg-%d", i),
-		})
-		if sw.Code != http.StatusCreated {
-			t.Fatalf("发消息失败: %d %s", sw.Code, sw.Body.String())
+		if _, err := svc.Send(context.Background(), 1, conv.ID, chat.SendInput{
+			Kind: "text", Body: fmt.Sprintf("msg-%d", i),
+		}); err != nil {
+			t.Fatalf("发消息失败: %v", err)
 		}
 	}
 
@@ -422,9 +425,10 @@ func TestHTTP_Integration(t *testing.T) {
 	}
 
 	// mark read
-	rw := doReq(http.MethodPost, fmt.Sprintf("/chat/conversations/%d/read", conv.ID), "2", map[string]any{"seq": 2})
-	if rw.Code != http.StatusOK {
-		t.Fatalf("MarkRead 失败: %d", rw.Code)
+	//
+	// 同样改直调 Service：HTTP 的 /read 已移除，WS 的 read 帧有独立测试。
+	if _, err := svc.MarkRead(context.Background(), 2, conv.ID, 2); err != nil {
+		t.Fatalf("MarkRead 失败: %v", err)
 	}
 
 	// list conversations

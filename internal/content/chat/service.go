@@ -392,6 +392,38 @@ func (s *Service) Sync(ctx context.Context, me, convID, afterSeq int64, limit in
 	return s.messageViews(ctx, msgs), nil
 }
 
+// SyncPage 是 WS `sync` 帧用的补发方法：除消息外还带回「还有没有更多」
+// 与「会话当前 last_seq」。
+//
+// 与 Sync 分开而不是给它加返回值：Sync 的语义是「给我这批消息」，
+// 调用方（HTTP 端点）只关心消息本身。补发需要额外两个信息才能
+// 正确分页与判断同步完成，那是另一个关注点。
+//
+// hasMore 的判断方式是**多取一条**：请求 limit+1 条，若真拿到
+// limit+1 条就说明还有更多，返回时截掉多的那条。这样只需一次查询。
+func (s *Service) SyncPage(ctx context.Context, me, convID, afterSeq int64, limit int) (msgs []MessageView, hasMore bool, lastSeq int64, err error) {
+	conv, _, err := s.access(ctx, me, convID)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	if afterSeq < 0 {
+		afterSeq = 0
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+
+	rows, err := s.repo.MessagesAfter(ctx, convID, afterSeq, limit+1)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	if len(rows) > limit {
+		hasMore = true
+		rows = rows[:limit]
+	}
+	return s.messageViews(ctx, rows), hasMore, conv.LastSeq, nil
+}
+
 // MarkRead 把我的已读位置推进到 seq（只前进，不超过 last_seq），返回当前位置。
 // 有推进时向其他成员发 read 回执。
 func (s *Service) MarkRead(ctx context.Context, me, convID, seq int64) (int64, error) {

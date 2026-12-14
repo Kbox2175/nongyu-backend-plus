@@ -34,9 +34,15 @@ func Register(r gin.IRouter, svc *Service, hub *Hub, userIDOf UserIDFunc) {
 	r.GET("/chat/conversations/:id", getConversationHandler(svc, userIDOf))
 	r.POST("/chat/conversations/:id/members", addMembersHandler(svc, userIDOf))
 	r.DELETE("/chat/conversations/:id/members/:userId", removeMemberHandler(svc, userIDOf))
+	// 发消息与标记已读**只走 WebSocket**（2026-12-14 移除 HTTP 路径）。
+	//
+	// 移除理由：实时消息本来就以 WS 为主，留两条写路径要维护两份
+	// 错误映射、两份幂等语义、两份限流接线，收益只是「客户端可以不做
+	// WS」——那类客户端本来也收不到实时消息，等于只做了一半。
+	//
+	// 断线重连的补发也改走 WS 的 sync 帧（见 ws.go），客户端不需要
+	// 为补发再维护一套 HTTP 调用。
 	r.GET("/chat/conversations/:id/messages", listMessagesHandler(svc, userIDOf))
-	r.POST("/chat/conversations/:id/messages", sendMessageHandler(svc, userIDOf))
-	r.POST("/chat/conversations/:id/read", markReadHandler(svc, userIDOf))
 	r.GET("/chat/unread-count", unreadTotalHandler(svc, userIDOf))
 	r.GET("/chat/ws", wsHandler(svc, hub, userIDOf))
 }
@@ -300,59 +306,9 @@ func listMessagesHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	}
 }
 
-func sendMessageHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		me, ok := requireUser(c, userIDOf)
-		if !ok {
-			return
-		}
-		convID, err := parsePositiveID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		var in SendInput
-		if err := c.ShouldBindJSON(&in); err != nil {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
-			return
-		}
-		msg, err := svc.Send(c.Request.Context(), me, convID, in)
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, msg)
-	}
-}
-
-type markReadRequest struct {
-	Seq int64 `json:"seq"`
-}
-
-func markReadHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		me, ok := requireUser(c, userIDOf)
-		if !ok {
-			return
-		}
-		convID, err := parsePositiveID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		var req markReadRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
-			return
-		}
-		cur, err := svc.MarkRead(c.Request.Context(), me, convID, req.Seq)
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"lastReadSeq": cur})
-	}
-}
+// 发消息与标记已读的 HTTP handler 已移除（2026-12-14）：
+// 两条写路径统一到 WebSocket 的 send / read 帧。
+// Service 层的 Send / MarkRead 仍保留——WS handler 直接用它们。
 
 func unreadTotalHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
