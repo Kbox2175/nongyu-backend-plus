@@ -792,3 +792,65 @@ func TestPostPGRepo_RecomputeHotScoresReconciles(t *testing.T) {
 		t.Fatalf("超窗老帖 hot_score 不应被改动，实际 %v", gotAncient.HotScore)
 	}
 }
+
+// TestPostPGRepo_ReceivedSummaryAndInteractions 验收 0038 迁移后 PG 侧的获赞/收藏汇总、
+// 匿名标记读写、排除自赞自藏及明细游标分页。
+func TestPostPGRepo_ReceivedSummaryAndInteractions(t *testing.T) {
+	pool := newPostTrackPool(t)
+	cst := time.FixedZone("CST", 8*3600)
+	cur := time.Date(2026, 12, 14, 23, 0, 0, 0, cst)
+	repo := store.NewPostPGRepo(pool, func() time.Time { return cur })
+	ctx := context.Background()
+
+	p := &post.Post{
+		Board: post.BoardCourtyard, Title: "作品A", Body: "正文",
+		Attachments: []string{"posts/cover.jpg"},
+		AuthorID:    100, PublishedAt: cur,
+	}
+	if err := repo.Create(ctx, p); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// 昨天：200 实名点赞，作者 100 自赞（应被排除）
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p.ID, Kind: post.ReactionLike, UserID: 200}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p.ID, Kind: post.ReactionLike, UserID: 100}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 今天：300 匿名点赞 + 匿名收藏
+	cur = time.Date(2026, 12, 15, 9, 0, 0, 0, cst)
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p.ID, Kind: post.ReactionLike, UserID: 300, Anonymous: true}); err != nil {
+		t.Fatal(err)
+	}
+	cur = cur.Add(time.Minute)
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p.ID, Kind: post.ReactionFavorite, UserID: 300, Anonymous: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	todayStart := time.Date(2026, 12, 15, 0, 0, 0, 0, cst)
+	sum, err := repo.ReceivedSummary(ctx, 100, todayStart, 10)
+	if err != nil {
+		t.Fatalf("ReceivedSummary: %v", err)
+	}
+	if sum.TodayLikes != 1 || sum.TodayFavorites != 1 || sum.TotalLikes != 2 || sum.TotalFavorites != 1 {
+		t.Fatalf("PG 汇总计数不符：%+v", sum)
+	}
+	if len(sum.Watchers) != 2 || !sum.Watchers[0].Anonymous || sum.Watchers[0].InteractionCount != 2 {
+		t.Fatalf("PG watchers 排序或匿名标记不符：%+v", sum.Watchers)
+	}
+
+	// 明细分页（all 共 3 条：limit=2 分两页）
+	page1, err := repo.ListReceivedInteractions(ctx, 100, "", post.InteractionCursor{}, 2)
+	if err != nil || len(page1) != 2 {
+		t.Fatalf("page1 失败: len=%d err=%v", len(page1), err)
+	}
+	if !page1[0].Anonymous || page1[0].Kind != post.ReactionFavorite {
+		t.Fatalf("page1 首条应为 300 的匿名收藏：%+v", page1[0])
+	}
+	page2, err := repo.ListReceivedInteractions(ctx, 100, "", post.InteractionCursor{CreatedAt: page1[1].CreatedAt, ID: page1[1].ID}, 2)
+	if err != nil || len(page2) != 1 || page2[0].ActorID != 200 || page2[0].Anonymous {
+		t.Fatalf("page2 应剩 200 的实名点赞：%+v err=%v", page2, err)
+	}
+}

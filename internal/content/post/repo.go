@@ -131,6 +131,15 @@ type Repo interface {
 	ReactionCounts(ctx context.Context, tt TargetType, targetID int64) (likes, favorites int, err error)
 	// HasReaction 判断某用户是否对某靶子有某反应。参数顺序同 RemoveReaction。
 	HasReaction(ctx context.Context, tt TargetType, targetID int64, rt ReactionKind, userID int64) (bool, error)
+
+	// ReceivedSummary 汇总某作者名下未软删帖子收到的他人点赞/收藏（今日与累计）
+	// 及按 (user_id, anonymous) 聚合的关注者列表。
+	ReceivedSummary(ctx context.Context, authorID int64, todayStart time.Time, maxWatchers int) (ReceivedSummary, error)
+
+	// ListReceivedInteractions 分页列出某作者名下未软删帖子收到的他人点赞/收藏明细。
+	// kind 为空串表示不过滤（like 与 favorite 均返回），否则只取对应反应。
+	// 排序按 (created_at DESC, id DESC)。
+	ListReceivedInteractions(ctx context.Context, authorID int64, kind ReactionKind, after InteractionCursor, limit int) ([]ReceivedInteractionRow, error)
 }
 
 // PageCursor 是帖子列表的游标。

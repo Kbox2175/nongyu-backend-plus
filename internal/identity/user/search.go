@@ -72,6 +72,12 @@ func (s *Service) SetSearchable(ctx context.Context, userID int64, searchable bo
 	return s.profiles.SetSearchable(ctx, userID, searchable)
 }
 
+// SetAnonymousMode 设置「完全匿名（隐身）」模式。
+// 开启时同步将 searchable 置 false；关闭后保持原 searchable 状态。
+func (s *Service) SetAnonymousMode(ctx context.Context, userID int64, enabled bool) error {
+	return s.profiles.SetAnonymousMode(ctx, userID, enabled)
+}
+
 // ========== HTTP ==========
 
 // UserSearchResponse 是 GET /users/search 的响应。
@@ -95,6 +101,7 @@ func RegisterSearch(r gin.IRouter, svc *Service, ctxUserID CtxUserIDOf, isFriend
 	r.GET("/users/search", searchUsersHandler(svc, ctxUserID, isFriend))
 	r.GET("/users/:id/nongyu", publicProfileHandler(svc, ctxUserID, isFriend))
 	r.PUT("/identity/me/searchable", setSearchableHandler(svc, ctxUserID))
+	r.PUT("/identity/me/anonymous-mode", setAnonymousModeHandler(svc, ctxUserID))
 	r.PUT("/identity/me/public-fields", setPublicFieldsHandler(svc, ctxUserID))
 }
 
@@ -109,15 +116,17 @@ func publicProfileHandler(svc *Service, ctxUserID CtxUserIDOf, isFriend FriendCh
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "用户 id 非法"))
 			return
 		}
+		var meID int64
 		var friend bool
-		if isFriend != nil {
-			if meID, ok := ctxUserID(c); ok && meID != targetID {
+		if id, ok := ctxUserID(c); ok {
+			meID = id
+			if isFriend != nil && meID != targetID {
 				if f, ferr := isFriend(c.Request.Context(), meID, targetID); ferr == nil {
 					friend = f
 				}
 			}
 		}
-		out, err := svc.PublicProfileOf(c.Request.Context(), targetID, friend)
+		out, err := svc.PublicProfileForViewer(c.Request.Context(), targetID, meID, friend)
 		if err != nil {
 			apperr.WriteGin(c, err)
 			return
@@ -208,5 +217,38 @@ func setSearchableHandler(svc *Service, ctxUserID CtxUserIDOf) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"searchable": req.Searchable})
+	}
+}
+
+type setAnonymousModeRequest struct {
+	Anonymous bool `json:"anonymous"`
+}
+
+func setAnonymousModeHandler(svc *Service, ctxUserID CtxUserIDOf) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		me, ok := ctxUserID(c)
+		if !ok {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "请先登录"))
+			return
+		}
+		var req setAnonymousModeRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
+			return
+		}
+		if err := svc.SetAnonymousMode(c.Request.Context(), me, req.Anonymous); err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		searchable := false
+		if !req.Anonymous {
+			if p, err := svc.Profile(c.Request.Context(), me); err == nil {
+				searchable = p.Searchable
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"anonymous":  req.Anonymous,
+			"searchable": searchable,
+		})
 	}
 }

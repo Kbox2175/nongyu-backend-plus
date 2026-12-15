@@ -21,13 +21,14 @@ import (
 // map 键 + 互斥锁实现——对应 PG 的复合唯一索引，是「取消即删行、
 // 重复点赞不叠加」这条语义的物理承载。
 type PostMemoryRepo struct {
-	mu       sync.Mutex
-	posts    map[int64]*post.Post
-	replies  map[int64]*post.Reply
-	reaction map[string]*post.Reaction
-	seqPost  int64
-	seqReply int64
-	nowFn    func() time.Time
+	mu          sync.Mutex
+	posts       map[int64]*post.Post
+	replies     map[int64]*post.Reply
+	reaction    map[string]*post.Reaction
+	seqPost     int64
+	seqReply    int64
+	seqReaction int64
+	nowFn       func() time.Time
 }
 
 // NewPostMemoryRepo 构造内存仓储。nowFn 可为 nil。
@@ -517,7 +518,14 @@ func (r *PostMemoryRepo) AddReaction(_ context.Context, rn *post.Reaction) (bool
 	if _, exists := r.reaction[key]; exists {
 		return false, nil // 已赞过：幂等 no-op
 	}
+	r.seqReaction++
 	cp := *rn
+	cp.ID = r.seqReaction
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = r.nowFn()
+	}
+	rn.ID = cp.ID
+	rn.CreatedAt = cp.CreatedAt
 	r.reaction[key] = &cp
 	if rn.TargetType == post.TargetPost {
 		if p, ok := r.posts[rn.TargetID]; ok && p.DeletedAt == nil {
@@ -585,6 +593,133 @@ func (r *PostMemoryRepo) HasReaction(_ context.Context, tt post.TargetType, targ
 	defer r.mu.Unlock()
 	_, ok := r.reaction[reactionKey(rt, tt, targetID, userID)]
 	return ok, nil
+}
+
+// ReceivedSummary 实现 post.Repo。
+func (r *PostMemoryRepo) ReceivedSummary(_ context.Context, authorID int64, todayStart time.Time, maxWatchers int) (post.ReceivedSummary, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	type watcherKey struct {
+		uid  int64
+		anon bool
+	}
+	agg := make(map[watcherKey]*post.WatcherRow)
+	var out post.ReceivedSummary
+
+	for _, rn := range r.reaction {
+		if rn.TargetType != post.TargetPost {
+			continue
+		}
+		p, ok := r.posts[rn.TargetID]
+		if !ok || p.DeletedAt != nil || p.AuthorID != authorID {
+			continue
+		}
+		if rn.UserID == authorID {
+			continue
+		}
+		switch rn.Kind {
+		case post.ReactionLike:
+			out.TotalLikes++
+			if !rn.CreatedAt.Before(todayStart) {
+				out.TodayLikes++
+			}
+		case post.ReactionFavorite:
+			out.TotalFavorites++
+			if !rn.CreatedAt.Before(todayStart) {
+				out.TodayFavorites++
+			}
+		default:
+			continue
+		}
+		wk := watcherKey{uid: rn.UserID, anon: rn.Anonymous}
+		w, exists := agg[wk]
+		if !exists {
+			w = &post.WatcherRow{
+				UserID:           rn.UserID,
+				Anonymous:        rn.Anonymous,
+				LastInteractedAt: rn.CreatedAt,
+			}
+			agg[wk] = w
+		}
+		w.InteractionCount++
+		if rn.CreatedAt.After(w.LastInteractedAt) {
+			w.LastInteractedAt = rn.CreatedAt
+		}
+	}
+
+	watchers := make([]post.WatcherRow, 0, len(agg))
+	for _, w := range agg {
+		watchers = append(watchers, *w)
+	}
+	sort.Slice(watchers, func(i, j int) bool {
+		if watchers[i].InteractionCount != watchers[j].InteractionCount {
+			return watchers[i].InteractionCount > watchers[j].InteractionCount
+		}
+		if !watchers[i].LastInteractedAt.Equal(watchers[j].LastInteractedAt) {
+			return watchers[i].LastInteractedAt.After(watchers[j].LastInteractedAt)
+		}
+		return watchers[i].UserID > watchers[j].UserID
+	})
+	if maxWatchers > 0 && len(watchers) > maxWatchers {
+		watchers = watchers[:maxWatchers]
+	}
+	out.Watchers = watchers
+	return out, nil
+}
+
+// ListReceivedInteractions 实现 post.Repo。
+func (r *PostMemoryRepo) ListReceivedInteractions(_ context.Context, authorID int64, kind post.ReactionKind, after post.InteractionCursor, limit int) ([]post.ReceivedInteractionRow, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var rows []post.ReceivedInteractionRow
+	for _, rn := range r.reaction {
+		if rn.TargetType != post.TargetPost {
+			continue
+		}
+		if kind != "" && rn.Kind != kind {
+			continue
+		}
+		p, ok := r.posts[rn.TargetID]
+		if !ok || p.DeletedAt != nil || p.AuthorID != authorID {
+			continue
+		}
+		if rn.UserID == authorID {
+			continue
+		}
+		if !after.Zero() {
+			if rn.CreatedAt.After(after.CreatedAt) {
+				continue
+			}
+			if rn.CreatedAt.Equal(after.CreatedAt) && rn.ID >= after.ID {
+				continue
+			}
+		}
+		atts := make([]string, len(p.Attachments))
+		copy(atts, p.Attachments)
+		rows = append(rows, post.ReceivedInteractionRow{
+			ID:              rn.ID,
+			Kind:            rn.Kind,
+			CreatedAt:       rn.CreatedAt,
+			Anonymous:       rn.Anonymous,
+			ActorID:         rn.UserID,
+			PostID:          p.ID,
+			PostTitle:       p.Title,
+			PostBoard:       p.Board,
+			PostAttachments: atts,
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].CreatedAt.After(rows[j].CreatedAt)
+		}
+		return rows[i].ID > rows[j].ID
+	})
+	if limit > 0 && len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows, nil
 }
 
 // ---------- 深拷贝 ----------

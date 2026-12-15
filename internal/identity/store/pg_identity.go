@@ -308,7 +308,7 @@ func (s *PGIdentityStore) ByUserID(ctx context.Context, userID int64) (model.Pro
 		       home_address, train_station, personal_phone, home_phone, specialty,
 		       nickname, email, birthday, avatar_source_url,
 		       cover_url, badge, public_tags, updated_at,
-		       searchable, public_fields
+		       searchable, anonymous_mode, public_fields
 		  FROM user_profiles WHERE user_id = $1`, userID,
 	).Scan(&p.UserID, &p.Name, &p.IDCardSealed, &idCardSuffix4,
 		&p.College, &p.Major, &p.ClassName, &p.Grade,
@@ -317,7 +317,7 @@ func (s *PGIdentityStore) ByUserID(ctx context.Context, userID int64) (model.Pro
 		&p.HomeAddress, &p.TrainStation, &p.PersonalPhone, &p.HomePhone, &p.Specialty,
 		&p.Nickname, &p.Email, &p.Birthday, &p.AvatarSourceURL,
 		&p.CoverURL, &p.Badge, &p.PublicTags, &p.UpdatedAt,
-		&p.Searchable, &p.PublicFields)
+		&p.Searchable, &p.AnonymousMode, &p.PublicFields)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Profile{}, model.ErrNotFound
 	}
@@ -348,7 +348,7 @@ func (s *PGIdentityStore) SearchUsers(ctx context.Context, q string, limit int) 
 		SELECT p.user_id, p.nickname, p.avatar_url,
 		       (p.user_id::text = $1) AS exact
 		  FROM user_profiles p
-		 WHERE p.searchable
+		 WHERE p.searchable AND NOT p.anonymous_mode
 		   AND (p.user_id::text = $1 OR p.nickname ILIKE $2 ESCAPE '\')
 		 ORDER BY exact DESC, p.nickname ASC, p.user_id ASC
 		 LIMIT $3`, q, like, limit)
@@ -369,13 +369,26 @@ func (s *PGIdentityStore) SearchUsers(ctx context.Context, q string, limit int) 
 }
 
 // SetSearchable 实现 model.ProfileRepo。
+// 开启可搜索时自动关闭 anonymous_mode（二者互斥：可被搜就不可能是完全匿名）。
 func (s *PGIdentityStore) SetSearchable(ctx context.Context, userID int64, searchable bool) error {
-	// 画像行可能还没建（新用户未填任何资料）——先保证行存在再改。
-	// 用 INSERT ... ON CONFLICT 一步到位，避免「先查再插」的竞态。
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO user_profiles (user_id, searchable) VALUES ($1, $2)
-		ON CONFLICT (user_id) DO UPDATE SET searchable = EXCLUDED.searchable`,
+		INSERT INTO user_profiles (user_id, searchable, anonymous_mode) VALUES ($1, $2, FALSE)
+		ON CONFLICT (user_id) DO UPDATE
+		   SET searchable     = EXCLUDED.searchable,
+		       anonymous_mode = CASE WHEN EXCLUDED.searchable THEN FALSE ELSE user_profiles.anonymous_mode END`,
 		userID, searchable)
+	return err
+}
+
+// SetAnonymousMode 实现 model.ProfileRepo。
+// 开启完全匿名时联动将 searchable 置 FALSE；关闭时保持 searchable 原值不变（停留在不可搜索层）。
+func (s *PGIdentityStore) SetAnonymousMode(ctx context.Context, userID int64, enabled bool) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO user_profiles (user_id, searchable, anonymous_mode) VALUES ($1, NOT $2, $2)
+		ON CONFLICT (user_id) DO UPDATE
+		   SET anonymous_mode = EXCLUDED.anonymous_mode,
+		       searchable     = CASE WHEN EXCLUDED.anonymous_mode THEN FALSE ELSE user_profiles.searchable END`,
+		userID, enabled)
 	return err
 }
 

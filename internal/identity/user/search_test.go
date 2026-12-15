@@ -46,6 +46,7 @@ func (s *searchProfiles) SearchUsers(_ context.Context, q string, limit int) ([]
 	return out, nil
 }
 func (s *searchProfiles) SetPublicFields(context.Context, int64, []string) error { return nil }
+func (s *searchProfiles) SetAnonymousMode(context.Context, int64, bool) error    { return nil }
 func (s *searchProfiles) SetSearchable(_ context.Context, id int64, searchable bool) error {
 	for i := range s.rows {
 		if s.rows[i].UserID == id {

@@ -35,7 +35,8 @@ func (f *fakeProfiles) SearchUsers(context.Context, string, int) ([]platform.Use
 }
 
 // SetSearchable 实现 platform.ProfileRepo（测试替身）。
-func (f *fakeProfiles) SetSearchable(context.Context, int64, bool) error { return nil }
+func (f *fakeProfiles) SetSearchable(context.Context, int64, bool) error    { return nil }
+func (f *fakeProfiles) SetAnonymousMode(context.Context, int64, bool) error { return nil }
 
 // SetPublicFields 实现 platform.ProfileRepo（测试替身）。
 func (f *fakeProfiles) SetPublicFields(context.Context, int64, []string) error { return nil }

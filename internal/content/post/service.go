@@ -38,6 +38,8 @@ type Options struct {
 	DetailRules DetailRuleRepo
 	// ClickDedup 可选：点击防刷窄接口；为 nil 时不拦截。
 	ClickDedup ClickDedup
+	// ActorProfiles 可选：批量读取互动用户昵称与头像；为 nil 时降级为占位信息。
+	ActorProfiles ActorProfileReader
 }
 
 // ClickDedup 是点击防刷的窄接口（例如基于 Redis SETNX + TTL）。
@@ -70,14 +72,15 @@ type Service struct {
 	// feedMetricsHook 是「内容流互动计数同步」的窄钩子（装配层注入，可为 nil）。
 	feedMetricsHook FeedMetricsHook
 
-	repo        Repo
-	clock       platform.Clock
-	store       platform.ObjectStore
-	cache       Cache
-	detailRules DetailRuleRepo
-	clickDedup  ClickDedup
-	presignTTL  time.Duration
-	logger      *slog.Logger
+	repo          Repo
+	clock         platform.Clock
+	store         platform.ObjectStore
+	cache         Cache
+	detailRules   DetailRuleRepo
+	clickDedup    ClickDedup
+	actorProfiles ActorProfileReader
+	presignTTL    time.Duration
+	logger        *slog.Logger
 	// moderator 是发帖的机器审核器。为 nil 时**不审核**（fail-open）：
 	// 审核器故障不该让全站发不出帖，漏掉的由 feed 的事后抽样核对兜底。
 	moderator Moderator
@@ -109,9 +112,10 @@ func New(opts Options) *Service {
 	return &Service{
 		repo: opts.Repo, clock: opts.Clock, store: opts.ObjectStore,
 		cache: opts.Cache, presignTTL: opts.PresignTTL, logger: opts.Logger,
-		detailRules: opts.DetailRules,
-		clickDedup:  opts.ClickDedup,
-		ownership:   NewAttachmentOwnership(),
+		detailRules:   opts.DetailRules,
+		clickDedup:    opts.ClickDedup,
+		actorProfiles: opts.ActorProfiles,
+		ownership:     NewAttachmentOwnership(),
 	}
 }
 
@@ -345,7 +349,7 @@ func (s *Service) Create(ctx context.Context, authorID int64, in CreateInput) (*
 	p := &Post{
 		Board: board, Title: in.Title, Body: in.Body,
 		Attachments: append([]string(nil), in.Attachments...), AuthorID: authorID,
-		Anonymous:        in.Anonymous,
+		Anonymous:        in.Anonymous || s.isAnonymousUser(ctx, authorID),
 		Status:           verdict.Status,
 		ModerationReason: verdict.Reason,
 		Detail:           detail,
@@ -781,7 +785,12 @@ func (s *Service) AddReply(ctx context.Context, actorID, postID int64, body stri
 // 不做父子归属校验」。HTTP 的嵌套资源路由（/posts/:id/replies/:replyId/like）
 // 必须改走 ReactOnComment，由它把 :id 传进来做归属校验。
 func (s *Service) React(ctx context.Context, actorID int64, targetType string, targetID int64, kind string, add bool) error {
-	return s.react(ctx, actorID, targetType, targetID, kind, add, 0)
+	return s.react(ctx, actorID, targetType, targetID, kind, add, 0, false)
+}
+
+// ReactWithOptions 与 React 语义一致，额外支持匿名点赞/收藏（仅 add=true 时生效）。
+func (s *Service) ReactWithOptions(ctx context.Context, actorID int64, targetType string, targetID int64, kind string, add, anonymous bool) error {
+	return s.react(ctx, actorID, targetType, targetID, kind, add, 0, anonymous)
 }
 
 // ReactOnComment 供嵌套资源路由 POST/DELETE /posts/:id/replies/:replyId/like 调用。
@@ -795,14 +804,14 @@ func (s *Service) ReactOnComment(ctx context.Context, actorID, postID, replyID i
 	if postID <= 0 {
 		return apperr.Errorf(apperr.CodeValidationFailed, "帖子 id 非法")
 	}
-	return s.react(ctx, actorID, string(TargetComment), replyID, kind, add, postID)
+	return s.react(ctx, actorID, string(TargetComment), replyID, kind, add, postID, false)
 }
 
 // react 是 React / ReactOnComment 的共用实现。
 //
 // postID > 0 且靶子是 comment 时，ensureTarget 会校验 r.PostID == postID。
 // postID==0（React 的直接调用/内部触发）沿用旧行为，不做父子归属校验。
-func (s *Service) react(ctx context.Context, actorID int64, targetType string, targetID int64, kind string, add bool, postID int64) error {
+func (s *Service) react(ctx context.Context, actorID int64, targetType string, targetID int64, kind string, add bool, postID int64, anonymous bool) error {
 	if actorID <= 0 {
 		return apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份")
 	}
@@ -825,6 +834,7 @@ func (s *Service) react(ctx context.Context, actorID int64, targetType string, t
 	if add {
 		created, err := s.repo.AddReaction(ctx, &Reaction{
 			TargetType: tt, TargetID: targetID, Kind: rt, UserID: actorID,
+			Anonymous: anonymous || s.isAnonymousUser(ctx, actorID),
 		})
 		if err != nil {
 			return err
@@ -1057,7 +1067,7 @@ func (s *Service) AuthorPublicStats(ctx context.Context, authorID int64) (Author
 //     共用键会串数据；
 //   - 访问量远低于公开列表，加缓存的收益不够抵一次串数据的风险。
 func (s *Service) ListPublicByAuthor(ctx context.Context, authorID int64, board Board, after PageCursor, limit int) (ListResult, error) {
-	if authorID <= 0 {
+	if authorID <= 0 || s.isAnonymousUser(ctx, authorID) {
 		return ListResult{Items: []*Post{}}, nil
 	}
 	limit = normalizeLimit(limit)

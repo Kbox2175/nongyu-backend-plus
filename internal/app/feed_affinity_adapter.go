@@ -20,7 +20,50 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nongyu-backend-plus/internal/content/feed"
+	"nongyu-backend-plus/internal/content/post"
 )
+
+// postActorProfilesOf 构造帖子互动用户的昵称/头像批量查询器；无 PG 返回 nil。
+func postActorProfilesOf(pool *pgxpool.Pool) post.ActorProfileReader {
+	if pool == nil {
+		return nil
+	}
+	return &pgPostActorProfileReader{pool: pool}
+}
+
+type pgPostActorProfileReader struct {
+	pool *pgxpool.Pool
+}
+
+func (p *pgPostActorProfileReader) ActorProfiles(ctx context.Context, userIDs []int64) (map[int64]post.ActorProfile, error) {
+	if len(userIDs) == 0 {
+		return map[int64]post.ActorProfile{}, nil
+	}
+	rows, err := p.pool.Query(ctx,
+		`SELECT user_id, nickname, avatar_url, anonymous_mode FROM user_profiles WHERE user_id = ANY($1)`,
+		userIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[int64]post.ActorProfile, len(userIDs))
+	for rows.Next() {
+		var uid int64
+		var nick, avatar string
+		var anonMode bool
+		if err := rows.Scan(&uid, &nick, &avatar, &anonMode); err != nil {
+			return nil, err
+		}
+		out[uid] = post.ActorProfile{
+			Nickname:      strings.TrimSpace(nick),
+			AvatarURL:     strings.TrimSpace(avatar),
+			AnonymousMode: anonMode,
+		}
+	}
+	return out, rows.Err()
+}
 
 // authorNamesOf 构造作者名解析器；无 PG 时返回 nil（适配器会自动跳过）。
 func authorNamesOf(pool *pgxpool.Pool) AuthorNameProvider {

@@ -332,10 +332,13 @@ func (r *Reply) Deleted() bool { return r != nil && r.DeletedAt != nil }
 // 唯一键是 (TargetType, TargetID, Kind, UserID)：同一用户对同一靶子的
 // 同一种反应只算一次，取消即删除该行。
 type Reaction struct {
+	ID         int64
 	TargetType TargetType
 	TargetID   int64
 	Kind       ReactionKind
 	UserID     int64
+	Anonymous  bool
+	CreatedAt  time.Time
 }
 
 // ---------- 纯函数校验（Testing Decisions ①：无 IO，可单测） ----------

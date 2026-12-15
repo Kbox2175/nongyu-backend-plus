@@ -48,6 +48,8 @@ func RegisterSession(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	// 放在 POST /posts 之后、其它 /posts/:id 之前：
 	// gin 里静态段优先于参数段匹配，所以不会与 /posts/:id 冲突。
 	r.GET("/posts/type-rules", typeRulesHandler(svc))
+	r.GET("/posts/me/received-summary", receivedSummaryHandler(svc, userIDOf))
+	r.GET("/posts/me/interactions", receivedInteractionsHandler(svc, userIDOf))
 	r.POST("/posts/:id/click", clickHandler(svc, userIDOf))
 	r.POST("/posts/:id/replies", replyHandler(svc, userIDOf))
 	r.POST("/posts/:id/like", reactHandler(svc, userIDOf, "like", true))
@@ -492,7 +494,16 @@ func reactHandler(svc *Service, userIDOf UserIDFunc, kind string, add bool) gin.
 				apperr.WriteGin(c, err)
 				return
 			}
-			if err := svc.React(c.Request.Context(), uid, string(TargetPost), id, kind, add); err != nil {
+			anonymous := false
+			if add && c.Request != nil && c.Request.Body != nil && c.Request.ContentLength != 0 {
+				var body struct {
+					Anonymous bool `json:"anonymous"`
+				}
+				if err := c.ShouldBindJSON(&body); err == nil {
+					anonymous = body.Anonymous
+				}
+			}
+			if err := svc.ReactWithOptions(c.Request.Context(), uid, string(TargetPost), id, kind, add, anonymous); err != nil {
 				apperr.WriteGin(c, err)
 				return
 			}

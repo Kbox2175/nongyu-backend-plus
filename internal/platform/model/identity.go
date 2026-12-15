@@ -75,6 +75,10 @@ type Profile struct {
 	// 默认 true；用户可在设置里关闭。关闭后不会被 /users/search 返回。
 	Searchable bool
 
+	// AnonymousMode 表示用户开启「完全匿名（隐身）」模式：
+	// 在不可搜索之上更进一步，其他用户按精准 ID 仅可见头像，发帖/点赞/收藏全自动匿名。
+	AnonymousMode bool
+
 	// PublicFields 是用户选择对外公开的资料字段名（2026-12-14）。
 	//
 	// 只对白名单内的字段生效（见 identity/user/publicfields.go）：
@@ -259,6 +263,9 @@ type ProfileRepo interface {
 
 	// SetSearchable 设置「是否可被搜索」。用户不存在返回 ErrNotFound。
 	SetSearchable(ctx context.Context, userID int64, searchable bool) error
+
+	// SetAnonymousMode 设置「完全匿名（隐身）」模式；开启时同步将 searchable 置 false。
+	SetAnonymousMode(ctx context.Context, userID int64, enabled bool) error
 
 	// SetPublicFields 设置「允许公开的资料字段名」（整批替换）。
 	// 用户不存在返回 ErrNotFound。

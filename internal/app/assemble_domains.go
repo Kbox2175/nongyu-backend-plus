@@ -577,13 +577,14 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		moderationWordCache *post.ModeratorCache
 	)
 	postSvc := post.New(post.Options{
-		Repo:        repos.Posts,
-		Clock:       clock,
-		ObjectStore: objectStore,
-		Cache:       postCacheOpt,
-		Logger:      logger,
-		DetailRules: detailRules,
-		ClickDedup:  clickDedup,
+		Repo:          repos.Posts,
+		Clock:         clock,
+		ObjectStore:   objectStore,
+		Cache:         postCacheOpt,
+		Logger:        logger,
+		DetailRules:   detailRules,
+		ClickDedup:    clickDedup,
+		ActorProfiles: postActorProfilesOf(pgPool),
 	})
 
 	// 机器审核：从 moderation_words 表读词库，构建前缀树。

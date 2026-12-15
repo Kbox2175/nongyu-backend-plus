@@ -35,6 +35,18 @@ func (p *profileWithFields) SearchUsers(context.Context, string, int) ([]platfor
 	return nil, nil
 }
 func (p *profileWithFields) SetSearchable(context.Context, int64, bool) error { return nil }
+func (p *profileWithFields) SetAnonymousMode(_ context.Context, id int64, enabled bool) error {
+	row, ok := p.profiles[id]
+	if !ok {
+		return platform.ErrNotFound
+	}
+	row.AnonymousMode = enabled
+	if enabled {
+		row.Searchable = false
+	}
+	p.profiles[id] = row
+	return nil
+}
 func (p *profileWithFields) SetPublicFields(_ context.Context, id int64, fields []string) error {
 	if p.profiles == nil {
 		p.profiles = map[int64]platform.Profile{}

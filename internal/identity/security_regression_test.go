@@ -58,7 +58,8 @@ func (r l2Profiles) SearchUsers(context.Context, string, int) ([]platform.UserSe
 }
 
 // SetSearchable 实现 platform.ProfileRepo（测试替身）。
-func (r l2Profiles) SetSearchable(context.Context, int64, bool) error { return nil }
+func (r l2Profiles) SetSearchable(context.Context, int64, bool) error    { return nil }
+func (r l2Profiles) SetAnonymousMode(context.Context, int64, bool) error { return nil }
 
 type l2Methods struct{}
 
@@ -168,7 +169,8 @@ func (lfProfiles) SearchUsers(context.Context, string, int) ([]platform.UserSear
 }
 
 // SetSearchable 实现 platform.ProfileRepo（测试替身）。
-func (lfProfiles) SetSearchable(context.Context, int64, bool) error { return nil }
+func (lfProfiles) SetSearchable(context.Context, int64, bool) error    { return nil }
+func (lfProfiles) SetAnonymousMode(context.Context, int64, bool) error { return nil }
 
 // lfMethods 只对 password 方式返回一条「已设置」的记录（用明文当密文，
 // 配合下面的 identity Secrets 让 Open 原样返回）。

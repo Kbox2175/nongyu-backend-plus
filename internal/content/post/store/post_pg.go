@@ -767,11 +767,11 @@ func (r *PostPGRepo) AddReaction(ctx context.Context, rn *post.Reaction) (bool, 
 
 	var id int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO post_reactions (target_type, target_id, reaction, user_id, created_at)
-		VALUES ($1,$2,$3,$4,$5)
+		INSERT INTO post_reactions (target_type, target_id, reaction, user_id, anonymous, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6)
 		ON CONFLICT (target_type, target_id, reaction, user_id) DO NOTHING
 		RETURNING id`,
-		string(rn.TargetType), rn.TargetID, string(rn.Kind), rn.UserID, now,
+		string(rn.TargetType), rn.TargetID, string(rn.Kind), rn.UserID, rn.Anonymous, now,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 没有返回行 = 冲突被 DO NOTHING 吞掉 = 这条反应本来就在。
@@ -780,6 +780,8 @@ func (r *PostPGRepo) AddReaction(ctx context.Context, rn *post.Reaction) (bool, 
 	if err != nil {
 		return false, err
 	}
+	rn.ID = id
+	rn.CreatedAt = now
 	if rn.TargetType == post.TargetPost {
 		var updateSQL string
 		switch rn.Kind {
@@ -957,6 +959,111 @@ func scanPost(s postRowScanner) (*post.Post, error) {
 
 // 编译期确认。
 var _ post.Repo = (*PostPGRepo)(nil)
+
+// ReceivedSummary 实现 post.Repo：统计当前作者未软删帖子的今日/累计获赞与被收藏，
+// 并按 (user_id, anonymous) 聚合关注者列表（排除作者本人自赞/自藏）。
+func (r *PostPGRepo) ReceivedSummary(ctx context.Context, authorID int64, todayStart time.Time, maxWatchers int) (post.ReceivedSummary, error) {
+	var out post.ReceivedSummary
+	err := r.pool.QueryRow(ctx, `
+		SELECT
+		    COALESCE(COUNT(*) FILTER (WHERE r.reaction = 'like'     AND r.created_at >= $2), 0),
+		    COALESCE(COUNT(*) FILTER (WHERE r.reaction = 'favorite' AND r.created_at >= $2), 0),
+		    COALESCE(COUNT(*) FILTER (WHERE r.reaction = 'like'), 0),
+		    COALESCE(COUNT(*) FILTER (WHERE r.reaction = 'favorite'), 0)
+		  FROM post_reactions r
+		  JOIN posts p ON p.id = r.target_id
+		 WHERE r.target_type = 'post'
+		   AND p.author_id = $1
+		   AND p.deleted_at IS NULL
+		   AND r.user_id <> $1`,
+		authorID, todayStart,
+	).Scan(&out.TodayLikes, &out.TodayFavorites, &out.TotalLikes, &out.TotalFavorites)
+	if err != nil {
+		return post.ReceivedSummary{}, err
+	}
+
+	if maxWatchers <= 0 {
+		maxWatchers = 50
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT r.user_id, r.anonymous, COUNT(*) AS cnt, MAX(r.created_at) AS last_at
+		  FROM post_reactions r
+		  JOIN posts p ON p.id = r.target_id
+		 WHERE r.target_type = 'post'
+		   AND p.author_id = $1
+		   AND p.deleted_at IS NULL
+		   AND r.user_id <> $1
+		 GROUP BY r.user_id, r.anonymous
+		 ORDER BY cnt DESC, last_at DESC, r.user_id DESC
+		 LIMIT $2`,
+		authorID, maxWatchers,
+	)
+	if err != nil {
+		return post.ReceivedSummary{}, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var w post.WatcherRow
+		if err := rows.Scan(&w.UserID, &w.Anonymous, &w.InteractionCount, &w.LastInteractedAt); err != nil {
+			return post.ReceivedSummary{}, err
+		}
+		out.Watchers = append(out.Watchers, w)
+	}
+	if err := rows.Err(); err != nil {
+		return post.ReceivedSummary{}, err
+	}
+	return out, nil
+}
+
+// ListReceivedInteractions 实现 post.Repo：游标分页列出作者未软删帖子收到的他人点赞/收藏。
+func (r *PostPGRepo) ListReceivedInteractions(ctx context.Context, authorID int64, kind post.ReactionKind, after post.InteractionCursor, limit int) ([]post.ReceivedInteractionRow, error) {
+	args := []any{authorID}
+	where := `r.target_type = 'post' AND p.author_id = $1 AND p.deleted_at IS NULL AND r.user_id <> $1`
+	if kind != "" {
+		args = append(args, string(kind))
+		where += ` AND r.reaction = $` + strconv.Itoa(len(args))
+	}
+	if !after.Zero() {
+		args = append(args, after.CreatedAt, after.ID)
+		p1 := strconv.Itoa(len(args) - 1)
+		p2 := strconv.Itoa(len(args))
+		where += ` AND (r.created_at < $` + p1 + ` OR (r.created_at = $` + p1 + ` AND r.id < $` + p2 + `))`
+	}
+	args = append(args, limit)
+	limitPos := strconv.Itoa(len(args))
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT r.id, r.reaction, r.created_at, r.anonymous, r.user_id,
+		       p.id, p.title, p.board, p.attachments
+		  FROM post_reactions r
+		  JOIN posts p ON p.id = r.target_id
+		 WHERE `+where+`
+		 ORDER BY r.created_at DESC, r.id DESC
+		 LIMIT $`+limitPos,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []post.ReceivedInteractionRow
+	for rows.Next() {
+		var row post.ReceivedInteractionRow
+		var reactStr, boardStr string
+		if err := rows.Scan(
+			&row.ID, &reactStr, &row.CreatedAt, &row.Anonymous, &row.ActorID,
+			&row.PostID, &row.PostTitle, &boardStr, &row.PostAttachments,
+		); err != nil {
+			return nil, err
+		}
+		row.Kind = post.ReactionKind(reactStr)
+		row.PostBoard = post.Board(boardStr)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
 
 // statusOrDefault 把空状态补成 published。
 //

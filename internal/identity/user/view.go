@@ -53,12 +53,14 @@ type schoolMeResp struct {
 // 所以这里不放姓名、学院、学号——那些属于学校的我。
 // QQ 也不放：它只在「学校的我」里作为联系方式出现。
 type nongyuMeResp struct {
-	UserID     int64    `json:"userId"`
-	Nickname   string   `json:"nickname"`
-	CoverURL   string   `json:"coverUrl"`
-	Badge      string   `json:"badge"`
-	AvatarURL  string   `json:"avatarUrl"`
-	PublicTags []string `json:"publicTags"`
+	UserID        int64    `json:"userId"`
+	Nickname      string   `json:"nickname"`
+	CoverURL      string   `json:"coverUrl"`
+	Badge         string   `json:"badge"`
+	AvatarURL     string   `json:"avatarUrl"`
+	PublicTags    []string `json:"publicTags"`
+	Searchable    bool     `json:"searchable"`
+	AnonymousMode bool     `json:"anonymousMode"`
 }
 
 // toNongyuMe 组装农屿视图。
@@ -71,11 +73,13 @@ func toNongyuMe(p platform.Profile) nongyuMeResp {
 		tags = []string{}
 	}
 	return nongyuMeResp{
-		UserID:     p.UserID,
-		Nickname:   p.Nickname,
-		CoverURL:   p.CoverURL,
-		Badge:      p.Badge,
-		AvatarURL:  p.AvatarURL,
-		PublicTags: tags,
+		UserID:        p.UserID,
+		Nickname:      p.Nickname,
+		CoverURL:      p.CoverURL,
+		Badge:         p.Badge,
+		AvatarURL:     p.AvatarURL,
+		PublicTags:    tags,
+		Searchable:    p.Searchable,
+		AnonymousMode: p.AnonymousMode,
 	}
 }

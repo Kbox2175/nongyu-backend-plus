@@ -110,7 +110,8 @@ func (s *Service) SetPublicFields(ctx context.Context, userID int64, fields []st
 //   - 始终公开的形象字段（nickname/头像/封面/称号/标签）
 //   - 用户明确开启的可选字段（college 等，未开启则不出现）
 type PublicProfile struct {
-	UserID     int64    `json:"userId"`
+	Anonymous  bool     `json:"anonymous,omitempty"`
+	UserID     *int64   `json:"userId"`
 	Nickname   string   `json:"nickname"`
 	CoverURL   string   `json:"coverUrl"`
 	Badge      string   `json:"badge"`
@@ -153,10 +154,15 @@ func (s *Service) BindStatsProvider(p StatsProvider) {
 	s.statsProvider = p
 }
 
-// PublicProfileOf 组装某用户的公开资料。
-//
-// isFriend 由调用方传入（identity 域不 import friend 域）。
+// PublicProfileOf 组装某用户的公开资料（非本人视角）。
 func (s *Service) PublicProfileOf(ctx context.Context, userID int64, isFriend bool) (*PublicProfile, error) {
+	return s.PublicProfileForViewer(ctx, userID, 0, isFriend)
+}
+
+// PublicProfileForViewer 组装某用户的公开资料。
+// 当目标用户开启「完全匿名（隐身）」且调用者不是本人时，仅返回匿名占位与头像，
+// 隐藏 userId（null）、昵称及一切资料和作品统计。
+func (s *Service) PublicProfileForViewer(ctx context.Context, userID, viewerID int64, isFriend bool) (*PublicProfile, error) {
 	p, err := s.profiles.ByUserID(ctx, userID)
 	if platform.IsNotFound(err) {
 		return nil, apperr.Errorf(apperr.CodeNotFound, "用户不存在")
@@ -165,8 +171,19 @@ func (s *Service) PublicProfileOf(ctx context.Context, userID int64, isFriend bo
 		return nil, err
 	}
 
+	if p.AnonymousMode && viewerID != userID {
+		return &PublicProfile{
+			Anonymous:  true,
+			UserID:     nil,
+			Nickname:   "匿名用户",
+			AvatarURL:  ResolveAvatarURL(userID, p.AvatarURL),
+			PublicTags: []string{},
+		}, nil
+	}
+
+	uid := userID
 	out := &PublicProfile{
-		UserID:     userID,
+		UserID:     &uid,
 		Nickname:   ResolveNickname(userID, p.Nickname),
 		CoverURL:   p.CoverURL,
 		Badge:      p.Badge,

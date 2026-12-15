@@ -45,7 +45,8 @@ func (r *recordingProfiles) SearchUsers(context.Context, string, int) ([]platfor
 }
 
 // SetSearchable 实现 platform.ProfileRepo（测试替身）。
-func (r *recordingProfiles) SetSearchable(context.Context, int64, bool) error { return nil }
+func (r *recordingProfiles) SetSearchable(context.Context, int64, bool) error    { return nil }
+func (r *recordingProfiles) SetAnonymousMode(context.Context, int64, bool) error { return nil }
 
 // newExtrasSvc 造一个可验证写入结果的 Service。
 func newExtrasSvc(t *testing.T) (*user.Service, *recordingProfiles) {
