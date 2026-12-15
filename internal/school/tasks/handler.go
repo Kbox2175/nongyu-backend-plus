@@ -148,7 +148,6 @@ func boardHandler(svc *Service) gin.HandlerFunc {
 }
 
 // syncRequest 是 POST /school/tasks/sync 的请求体。
-//
 func syncHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID, ok := parseUserID(c)

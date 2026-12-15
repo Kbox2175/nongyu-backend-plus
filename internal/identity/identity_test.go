@@ -259,8 +259,8 @@ func TestLogin_ByIDCard(t *testing.T) {
 		t.Fatalf("LoginBySchool: %v", err)
 	}
 
-	// 拉丁名 "Zhang Xiaoming" 按词取首字母 → "YY"
-	res, err := f.loginSvc.LoginByIDCard(ctx, f.studentNo, "1234", "yy")
+	// 拉丁名 "Zhang Xiaoming" 按词取首字母 → "ZX"
+	res, err := f.loginSvc.LoginByIDCard(ctx, f.studentNo, "1234", "zx")
 	if err != nil {
 		t.Fatalf("LoginByIDCard: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestLogin_ByIDCard(t *testing.T) {
 	}
 
 	// 后四位错 → bad_credentials
-	if _, err := f.loginSvc.LoginByIDCard(ctx, f.studentNo, "9999", "yy"); identity.CodeOf(err) != identity.CodeBadCredentials {
+	if _, err := f.loginSvc.LoginByIDCard(ctx, f.studentNo, "9999", "zx"); identity.CodeOf(err) != identity.CodeBadCredentials {
 		t.Fatalf("后四位错应 bad_credentials，实际 %v", err)
 	}
 	// 首字母错 → bad_credentials
@@ -277,7 +277,7 @@ func TestLogin_ByIDCard(t *testing.T) {
 		t.Fatalf("首字母错应 bad_credentials，实际 %v", err)
 	}
 	// 用户不存在 → need_school_auth
-	if _, err := f.loginSvc.LoginByIDCard(ctx, f.studentNo+"9", "1234", "yy"); identity.CodeOf(err) != identity.CodeNeedSchoolAuth {
+	if _, err := f.loginSvc.LoginByIDCard(ctx, f.studentNo+"9", "1234", "zx"); identity.CodeOf(err) != identity.CodeNeedSchoolAuth {
 		t.Fatalf("未注册学号应 need_school_auth，实际 %v", err)
 	}
 }
@@ -288,10 +288,10 @@ func TestLogin_ByIDCard_FailsClosedWhenInitialsUnavailable(t *testing.T) {
 	if _, err := (login.DefaultInitializer{}).Initials("张三"); !errors.Is(err, login.ErrNoHanSupport) {
 		t.Fatalf("默认转换器遇汉字应返回 ErrNoHanSupport，实际 %v", err)
 	}
-	// 拉丁名按词取首字母："Zhang Xiaoming" → "YY"
+	// 拉丁名按词取首字母："Zhang Xiaoming" → "ZX"
 	got, err := (login.DefaultInitializer{}).Initials("Zhang Xiaoming")
-	if err != nil || got != "YY" {
-		t.Fatalf("应为 YY，实际 %q err=%v", got, err)
+	if err != nil || got != "ZX" {
+		t.Fatalf("应为 ZX，实际 %q err=%v", got, err)
 	}
 
 	// 注入一个不含该字的表 → 仍应拒绝（不得跳过字符）。
