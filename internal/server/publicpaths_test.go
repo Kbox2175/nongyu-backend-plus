@@ -83,8 +83,10 @@ func TestAllowedWithoutAuth_StillRequiresAuth(t *testing.T) {
 		"/admin/posts",
 		"/classrooms/lookup",
 		"/classrooms/buildings/1",
-		"/post-reviews/teacher",
-		"/post-reviews/teacher-course",
+		// 两个评价专用查询。路径 2026-12-15 从 /post-reviews/* 改到
+		// /posts/reviews/*（gin v1.11 实测与 /posts/:id 可共存，静态段优先）。
+		"/posts/reviews/teacher",
+		"/posts/reviews/teacher-course",
 		"/keys/amap/acquire",
 	} {
 		if server.AllowedWithoutAuth(http.MethodGet, p) {

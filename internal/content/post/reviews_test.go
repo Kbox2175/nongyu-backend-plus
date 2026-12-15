@@ -13,8 +13,8 @@ import (
 
 // 本文件锁住两个「评价专用查询」接口。
 //
-//	GET /post-reviews/teacher?teacherName=...
-//	GET /post-reviews/teacher-course?teacherName=...&courseName=...
+//	GET /posts/reviews/teacher?teacherName=...
+//	GET /posts/reviews/teacher-course?teacherName=...&courseName=...
 //
 // 两条都**需要会话**；匹配是 detail 字段的**精确**匹配（大小写不敏感）。
 
@@ -46,7 +46,7 @@ func TestTeacherReviews_FiltersByTeacher(t *testing.T) {
 	// 李老师：不该出现在王老师的结果里。
 	seedReview(t, r, "7", "teacher_review", "李老师", "大学物理", 3)
 
-	code, body := do(t, r, http.MethodGet, "/post-reviews/teacher?teacherName=王老师", "9", nil)
+	code, body := do(t, r, http.MethodGet, "/posts/reviews/teacher?teacherName=王老师", "9", nil)
 	if code != http.StatusOK {
 		t.Fatalf("查询失败：%d %v", code, body)
 	}
@@ -75,7 +75,7 @@ func TestTeacherCourseReviews_FiltersByBoth(t *testing.T) {
 	seedReview(t, r, "7", "course_review", "李老师", "高等数学", 3)
 
 	code, body := do(t, r, http.MethodGet,
-		"/post-reviews/teacher-course?teacherName=王老师&courseName=高等数学", "9", nil)
+		"/posts/reviews/teacher-course?teacherName=王老师&courseName=高等数学", "9", nil)
 	if code != http.StatusOK {
 		t.Fatalf("查询失败：%d %v", code, body)
 	}
@@ -95,8 +95,8 @@ func TestReviews_RequireSession(t *testing.T) {
 	seedReview(t, r, "7", "teacher_review", "王老师", "高等数学", 5)
 
 	for _, path := range []string{
-		"/post-reviews/teacher?teacherName=王老师",
-		"/post-reviews/teacher-course?teacherName=王老师&courseName=高等数学",
+		"/posts/reviews/teacher?teacherName=王老师",
+		"/posts/reviews/teacher-course?teacherName=王老师&courseName=高等数学",
 	} {
 		if code, _ := do(t, r, http.MethodGet, path, "", nil); code != http.StatusUnauthorized {
 			t.Fatalf("%s 未登录应 401，得到 %d", path, code)
@@ -112,7 +112,7 @@ func TestReviews_ExactMatchOnly(t *testing.T) {
 	r, _, _, _ := newEnv(t)
 	seedReview(t, r, "7", "teacher_review", "王老师", "高等数学", 5)
 
-	_, body := do(t, r, http.MethodGet, "/post-reviews/teacher?teacherName=王", "9", nil)
+	_, body := do(t, r, http.MethodGet, "/posts/reviews/teacher?teacherName=王", "9", nil)
 	if items, _ := body["items"].([]any); len(items) != 0 {
 		t.Fatalf("精确匹配下「王」不该命中「王老师」，实际 %d 条", len(items))
 	}
@@ -129,7 +129,7 @@ func TestReviews_CaseInsensitive(t *testing.T) {
 	q := url.Values{}
 	q.Set("teacherName", "mr. smith")
 	q.Set("courseName", "c language")
-	_, body := do(t, r, http.MethodGet, "/post-reviews/teacher-course?"+q.Encode(), "9", nil)
+	_, body := do(t, r, http.MethodGet, "/posts/reviews/teacher-course?"+q.Encode(), "9", nil)
 	if items, _ := body["items"].([]any); len(items) != 1 {
 		t.Fatalf("大小写不敏感应命中，实际 %d 条（body=%v）", len(items), body)
 	}
@@ -142,7 +142,7 @@ func TestReviews_SoftDeletedExcluded(t *testing.T) {
 	if code, _ := do(t, r, http.MethodDelete, "/posts/"+itoa(id), "7", nil); code != http.StatusOK {
 		t.Fatal("删帖失败")
 	}
-	_, body := do(t, r, http.MethodGet, "/post-reviews/teacher?teacherName=王老师", "9", nil)
+	_, body := do(t, r, http.MethodGet, "/posts/reviews/teacher?teacherName=王老师", "9", nil)
 	if items, _ := body["items"].([]any); len(items) != 0 {
 		t.Fatalf("软删的评价不该出现，实际 %d 条", len(items))
 	}
@@ -153,10 +153,10 @@ func TestReviews_RejectEmptyParams(t *testing.T) {
 	r, _, _, _ := newEnv(t)
 
 	cases := []string{
-		"/post-reviews/teacher",                        // 缺 teacherName
-		"/post-reviews/teacher?teacherName=",           // 空值
-		"/post-reviews/teacher-course?teacherName=王老师", // 缺 courseName
-		"/post-reviews/teacher-course?courseName=数学",   // 缺 teacherName
+		"/posts/reviews/teacher",                        // 缺 teacherName
+		"/posts/reviews/teacher?teacherName=",           // 空值
+		"/posts/reviews/teacher-course?teacherName=王老师", // 缺 courseName
+		"/posts/reviews/teacher-course?courseName=数学",   // 缺 teacherName
 	}
 	for _, path := range cases {
 		code, body := do(t, r, http.MethodGet, path, "9", nil)
@@ -176,7 +176,7 @@ func TestReviews_Pagination(t *testing.T) {
 	seen := map[string]bool{}
 	cursor := ""
 	for i := 0; i < 10; i++ {
-		path := "/post-reviews/teacher?teacherName=王老师&limit=2"
+		path := "/posts/reviews/teacher?teacherName=王老师&limit=2"
 		if cursor != "" {
 			path += "&cursor=" + cursor
 		}
@@ -238,8 +238,8 @@ func TestReviews_EmptyResultIs200(t *testing.T) {
 	r, _, _, _ := newEnv(t)
 
 	for _, path := range []string{
-		"/post-reviews/teacher?teacherName=不存在的老师",
-		"/post-reviews/teacher-course?teacherName=不存在的老师&courseName=不存在的课",
+		"/posts/reviews/teacher?teacherName=不存在的老师",
+		"/posts/reviews/teacher-course?teacherName=不存在的老师&courseName=不存在的课",
 	} {
 		code, body := do(t, r, http.MethodGet, path, "9", nil)
 		if code != http.StatusOK {
@@ -267,9 +267,9 @@ func TestReviews_NoSearchParameters(t *testing.T) {
 	seedReview(t, r, "7", "teacher_review", "王老师", "高等数学", 5)
 
 	// 带一个「看起来像搜索」的参数：不应改变结果。
-	code1, body1 := do(t, r, http.MethodGet, "/post-reviews/teacher?teacherName=王老师", "9", nil)
+	code1, body1 := do(t, r, http.MethodGet, "/posts/reviews/teacher?teacherName=王老师", "9", nil)
 	code2, body2 := do(t, r, http.MethodGet,
-		"/post-reviews/teacher?teacherName=王老师&q=王&keyword=高数", "9", nil)
+		"/posts/reviews/teacher?teacherName=王老师&q=王&keyword=高数", "9", nil)
 
 	if code1 != http.StatusOK || code2 != http.StatusOK {
 		t.Fatalf("两种请求都应 200，得到 %d / %d", code1, code2)
@@ -301,7 +301,7 @@ func TestTeacherReviews_CourseReviewWithTeacherShowsUp(t *testing.T) {
 		t.Fatalf("造无教师名的课程评价失败：%d", code)
 	}
 
-	_, body := do(t, r, http.MethodGet, "/post-reviews/teacher?teacherName=张老师", "9", nil)
+	_, body := do(t, r, http.MethodGet, "/posts/reviews/teacher?teacherName=张老师", "9", nil)
 	items, _ := body["items"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("应只返回填了张老师的那 1 条，得到 %d 条", len(items))

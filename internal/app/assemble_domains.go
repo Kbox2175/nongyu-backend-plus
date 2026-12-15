@@ -613,9 +613,9 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	}
 	post.RegisterPublic(engine, postSvc, currentUserIDOf)
 	post.RegisterSession(engine, postSvc, currentUserIDOf)
-	// 评价专用查询：**需要会话**（与 /posts 公开读不同），
-	// 路径用 /post-reviews/* 独立前缀（gin 不允许 /posts/:id 与
-	// /posts/reviews/teacher 共存，启动会 panic）。
+	// 评价专用查询：**需要会话**（与 /posts 公开读不同）。
+	// 路径 /posts/reviews/*——在 gin v1.11.0 上实测与 /posts/:id 可共存
+	// （静态段优先），早先「会 panic」的注释已过时，详见 review_handler.go。
 	// 挂 engine 上靠全局鉴权保护，handler 内部再 fail-closed 一次。
 	post.RegisterReviewQueries(engine, postSvc, currentUserIDOf)
 	logger.Info("帖子域已装配：读者侧 2 条 + 会话侧 11 条（含附件上传）")

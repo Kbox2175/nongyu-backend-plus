@@ -20,18 +20,30 @@ import (
 // （装配层挂在鉴权组上），而 /posts 是公开读。分成两个 Register 让
 // 「哪些要登录」在装配层一眼可见，而不是读 handler 内部才知道。
 //
-//	GET /post-reviews/teacher?teacherName=王老师
-//	GET /post-reviews/teacher-course?teacherName=王老师&courseName=高等数学
+//	GET /posts/reviews/teacher?teacherName=王老师
+//	GET /posts/reviews/teacher-course?teacherName=王老师&courseName=高等数学
 //
-// 为什么不用 /posts/reviews/*：gin 的路由树不允许 `/posts/:id`（通配符）
-// 与 `/posts/reviews/teacher`（静态段）在同一层共存，启动即 panic。
-// 用独立前缀既避开冲突，也让「这是两个专用入口」在 URL 上显式可见。
+// ## 路径为什么是 /posts/reviews/*（曾经误以为会冲突）
+//
+// 早先注释写「gin 的路由树不允许 /posts/:id 与 /posts/reviews/teacher
+// 在同一层共存，启动即 panic」，于是改用了 /post-reviews/* 独立前缀。
+//
+// 这件事是错的：在 gin v1.11.0 上实测（完整注册了 /posts、/posts/:id、
+// /posts/type-rules、/posts/:id/replies 等全部路由后再加这两条），
+// **完全可以共存且静态段优先匹配**：
+//
+//	/posts/123              -> byid:123
+//	/posts/type-rules       -> type-rules
+//	/posts/reviews/teacher  -> 静态段，命中 teacher
+//
+// 现在把路径改回 /posts/reviews/* 让 URL 语义回归「帖子域的评价查询」，
+// 与 /posts/type-rules 这种同为「静态段挂在 /posts 下」的端点一致。
 func RegisterReviewQueries(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	if userIDOf == nil {
 		userIDOf = func(*gin.Context) (int64, bool) { return 0, false }
 	}
-	r.GET("/post-reviews/teacher", teacherReviewsHandler(svc, userIDOf))
-	r.GET("/post-reviews/teacher-course", teacherCourseReviewsHandler(svc, userIDOf))
+	r.GET("/posts/reviews/teacher", teacherReviewsHandler(svc, userIDOf))
+	r.GET("/posts/reviews/teacher-course", teacherCourseReviewsHandler(svc, userIDOf))
 }
 
 // reviewListResponse 与普通列表同形状（items + next），
