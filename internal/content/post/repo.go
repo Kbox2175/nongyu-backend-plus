@@ -79,8 +79,16 @@ type Repo interface {
 	// 状态是**审核语义**，与内容编辑是两件事。混在一起会让
 	// 「编辑帖子时不小心把状态重置」这类 bug 有机可乘。
 	//
+	// reason 是审核说明（2026-12-15 新增）。语义：
+	//   - 空串：**不改**原有的 moderation_reason（管理员只是改状态）；
+	//   - 非空：覆盖写入。
+	//
+	// 为什么空串表示「不改」而不是「清空」：管理员放行一条帖子时不该
+	// 顺手把「当初为什么被拦」的原因抹掉——那是事后追溯的依据。
+	// 真要清空由作者改内容重跑审核（那时命中与否会自然覆盖）。
+	//
 	// 不存在或已软删返回 apperr.CodeNotFound。
-	SetStatus(ctx context.Context, id int64, status string) error
+	SetStatus(ctx context.Context, id int64, status, reason string) error
 
 	// ListByDetail 按 detail 里的字段精确匹配（供「查某老师的评价」这类专用接口）。
 	//

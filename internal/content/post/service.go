@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -470,9 +471,10 @@ func (s *Service) Update(ctx context.Context, actorID, id int64, in UpdateInput)
 		return nil, err
 	}
 	// 状态变了必须显式落库：Update 只覆盖标题/正文/附件等可写字段，
-	// 不写 status（那样会让「编辑」意外重置审核状态）。
+	// 不写 status（那样会让「编辑」意外重置审核状态），也**不写
+	// moderation_reason**——所以这里把命中原因一起传下去。
 	if p.Status != oldStatus {
-		if err := s.repo.SetStatus(ctx, id, p.Status); err != nil {
+		if err := s.repo.SetStatus(ctx, id, p.Status, p.ModerationReason); err != nil {
 			return nil, err
 		}
 	}
@@ -497,6 +499,10 @@ func (s *Service) Update(ctx context.Context, actorID, id int64, in UpdateInput)
 // approve=true  → status=published，并**补进信息流**
 // approve=false → status=rejected，仅管理端可见
 //
+// reason 是给作者看的驳回/审核说明（2026-12-15 新增）。
+// 只有 approve=false 时才写入——放行不需要解释，而且若在放行时写入，
+// 会把当初被拦的原因覆盖掉（那是事后追溯的依据）。
+//
 // ## 为什么放行要补进信息流
 //
 // 待审帖在 Create 时因为不是 published 而跳过了进流（否则审核形同虚设）。
@@ -512,7 +518,7 @@ func (s *Service) Update(ctx context.Context, actorID, id int64, in UpdateInput)
 //
 // 重复放行同一条是幂等的（状态已经是 published 就直接返回成功）：
 // 管理员连点两次不该报错。靠「状态是否真的变了」来避免重复进流。
-func (s *Service) Moderate(ctx context.Context, id int64, approve bool) (*Post, error) {
+func (s *Service) Moderate(ctx context.Context, id int64, approve bool, reason string) (*Post, error) {
 	if id <= 0 {
 		return nil, apperr.Errorf(apperr.CodeValidationFailed, "帖子 id 非法")
 	}
@@ -525,22 +531,37 @@ func (s *Service) Moderate(ctx context.Context, id int64, approve bool) (*Post, 
 	}
 
 	target := StatusPublished
+	// 只有驳回才带原因：放行时把 reason 置空，避免覆盖历史命中原因。
+	writeReason := ""
 	if !approve {
 		target = StatusRejected
+		writeReason = strings.TrimSpace(reason)
 	}
 
 	// 状态没变：幂等返回，且不重复进流。
+	//
+	// 例外：状态没变但**这次给了新原因**——管理员可能就是想补一句说明，
+	// 或者改一个字。此时仍要写原因，否则「改驳回理由」这个操作永远无效。
 	if p.Status == target {
+		if writeReason != "" && writeReason != p.ModerationReason {
+			if err := s.repo.SetStatus(ctx, id, target, writeReason); err != nil {
+				return nil, err
+			}
+			p.ModerationReason = writeReason
+		}
 		return p, nil
 	}
 
 	// 空状态按 published 处理（历史数据没写状态）。
 	wasPublished := p.Status == StatusPublished || p.Status == ""
 
-	if err := s.repo.SetStatus(ctx, id, target); err != nil {
+	if err := s.repo.SetStatus(ctx, id, target, writeReason); err != nil {
 		return nil, err
 	}
 	p.Status = target
+	if writeReason != "" {
+		p.ModerationReason = writeReason
+	}
 
 	// 板级列表缓存要失效，否则管理员放行后公开列表仍是旧的。
 	s.invalidateBoard(p.Board)

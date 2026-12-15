@@ -739,6 +739,12 @@ func adminDeleteHandler(svc *Service) gin.HandlerFunc {
 //
 // 返回审核后的完整 adminView：管理端放行后通常要立刻看结果确认，
 // 少一次往返。adminView 带真实作者，符合「管理端可见」的边界。
+//
+// 驳回时可带 `{"reason": "..."}`（2026-12-15 新增）：这段文字会写进
+// moderation_reason，作者在「我的帖子」里能看到，从而知道为什么被拒。
+// 放行时忽略 reason——放行不需要解释，且会覆盖历史命中原因。
+//
+// 请求体是可选的：不带 body 也照常工作（老客户端不受影响）。
 func adminModerateHandler(svc *Service, approve bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, err := parseID(c.Param("id"))
@@ -746,7 +752,14 @@ func adminModerateHandler(svc *Service, approve bool) gin.HandlerFunc {
 			apperr.WriteGin(c, err)
 			return
 		}
-		p, err := svc.Moderate(c.Request.Context(), id, approve)
+		var req struct {
+			Reason string `json:"reason"`
+		}
+		// 空 body / 非法 JSON 都当作「没给理由」，不报错：
+		// 驳回动作本身不该因为 body 写错而失败。
+		_ = c.ShouldBindJSON(&req)
+
+		p, err := svc.Moderate(c.Request.Context(), id, approve, req.Reason)
 		if err != nil {
 			apperr.WriteGin(c, err)
 			return

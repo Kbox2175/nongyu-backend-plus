@@ -575,10 +575,19 @@ func (r *PostPGRepo) MarkDeleted(ctx context.Context, id int64, at time.Time) er
 // 只改 status 与 updated_at，不动 published_at——放行一条待审帖时，
 // 它的「发布时间」应该是作者当初发的那一刻，不是管理员点通过的时刻。
 // 改 published_at 会让帖子在列表里突然跳到最前面，那是错的行为。
-func (r *PostPGRepo) SetStatus(ctx context.Context, id int64, status string) error {
+// SetStatus 实现 post.Repo：修改审核状态。
+//
+// 只改 status 与 updated_at，不动 published_at——放行一条待审帖时，
+// 它的「发布时间」应该是作者当初发的那一刻，不是管理员点通过的时刻。
+// 改 published_at 会让帖子在列表里突然跳到最前面，那是错的行为。
+//
+// reason 空串表示不改原因（见 repo 接口的说明）：用 NULLIF 把空串转成
+// NULL，再 COALESCE 回原值，一条 SQL 完成「非空才覆盖」。
+func (r *PostPGRepo) SetStatus(ctx context.Context, id int64, status, reason string) error {
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE posts SET status = $2, updated_at = now()
-		 WHERE id = $1 AND deleted_at IS NULL`, id, status)
+		UPDATE posts SET status = $2, updated_at = now(),
+		       moderation_reason = COALESCE(NULLIF($3, ''), moderation_reason)
+		 WHERE id = $1 AND deleted_at IS NULL`, id, status, reason)
 	if err != nil {
 		return err
 	}

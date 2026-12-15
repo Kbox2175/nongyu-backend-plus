@@ -48,7 +48,7 @@ func TestListPublicByAuthor_HidesPending(t *testing.T) {
 	_, svc, repo, _ := newEnv(t)
 
 	p := createThroughSvc(t, svc, 7, "待审帖", "内容")
-	if err := repo.SetStatus(context.Background(), p.ID, post.StatusPending); err != nil {
+	if err := repo.SetStatus(context.Background(), p.ID, post.StatusPending, ""); err != nil {
 		t.Fatalf("设为待审失败：%v", err)
 	}
 

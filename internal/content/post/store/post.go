@@ -403,7 +403,7 @@ func (r *PostMemoryRepo) MarkDeleted(_ context.Context, id int64, at time.Time) 
 }
 
 // SetStatus 实现 post.Repo：修改审核状态。
-func (r *PostMemoryRepo) SetStatus(_ context.Context, id int64, status string) error {
+func (r *PostMemoryRepo) SetStatus(_ context.Context, id int64, status, reason string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p, ok := r.posts[id]
@@ -411,6 +411,10 @@ func (r *PostMemoryRepo) SetStatus(_ context.Context, id int64, status string) e
 		return apperr.Errorf(apperr.CodeNotFound, "帖子不存在或已删除")
 	}
 	p.Status = status
+	// 空串表示不改原因（与 PG 的 COALESCE(NULLIF(...)) 同语义）。
+	if reason != "" {
+		p.ModerationReason = reason
+	}
 	return nil
 }
 
