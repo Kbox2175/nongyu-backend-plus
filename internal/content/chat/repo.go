@@ -105,6 +105,21 @@ type Repo interface {
 	// SetConversationSearchable 设置群是否可被搜索。不存在返回 CodeNotFound。
 	SetConversationSearchable(ctx context.Context, convID int64, searchable bool) error
 
+	// ---- 管理端群管理（2026-12-15）----
+
+	// AdminListGroups 是管理端的群列表（不筛 searchable，管理端要看全部）。
+	//
+	//   - q 非空：群名模糊匹配（同时支持精确群 id）
+	//   - includeDissolved 为真：含已解散的群（排障要能看到历史）
+	//
+	// 与 SearchGroups 分开的理由：那是「用户搜群」，只该看到可被搜的活跃群；
+	// 这是「管理端看群」，要看全部（含已关搜索、已解散）。
+	// 混用一个方法加开关，漏传开关就会让普通用户搜到已解散/已关闭的群。
+	AdminListGroups(ctx context.Context, q string, limit int, includeDissolved bool) ([]GroupSearchHit, error)
+
+	// AdminGroupDetail 是管理端群详情（含关闭搜索也看得到）。
+	AdminGroupDetail(ctx context.Context, convID int64) (*GroupSearchHit, error)
+
 	// CreateJoinRequest 创建一条待处理申请。
 	//
 	// 同一个人对同一个群已有 pending 申请时返回已有的那条

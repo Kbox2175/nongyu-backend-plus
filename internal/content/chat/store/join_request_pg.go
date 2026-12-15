@@ -98,6 +98,67 @@ func (r *ChatPGRepo) SetConversationSearchable(ctx context.Context, convID int64
 	return nil
 }
 
+// ── 管理端群管理（2026-12-15）──────────────────────────────────────
+
+// AdminListGroups 实现 chat.Repo：管理端看全部群（含已关搜索、已解散）。
+//
+// 与 SearchGroups 分开（见 repo.go 说明）：这是管理端视图，不该受
+// searchable 过滤。
+func (r *ChatPGRepo) AdminListGroups(ctx context.Context, q string, limit int, includeDissolved bool) ([]chat.GroupSearchHit, error) {
+	like := "%" + escapeLike(q) + "%"
+	if q == "" {
+		like = "%"
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT c.id, c.title, c.owner_id,
+		       (SELECT count(*) FROM chat_members m WHERE m.conversation_id = c.id)::int AS member_count,
+		       (c.id::text = $1) AS exact,
+		       c.searchable, c.dissolved_at IS NOT NULL
+		  FROM chat_conversations c
+		 WHERE c.type = 'group'
+		   AND ($2 = TRUE OR c.dissolved_at IS NULL)
+		   AND (c.id::text = $1 OR c.title ILIKE $3 ESCAPE '\')
+		 ORDER BY exact DESC, c.id DESC
+		 LIMIT $4`, q, includeDissolved, like, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []chat.GroupSearchHit
+	for rows.Next() {
+		var h chat.GroupSearchHit
+		if err := rows.Scan(&h.ID, &h.Title, &h.OwnerID, &h.MemberCount, &h.Exact,
+			&h.Searchable, &h.Dissolved); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// AdminGroupDetail 实现 chat.Repo：管理端看单个群（含关闭搜索的）。
+//
+// 只在 type=group 上返回；单聊按「群不存在」处理（管理端群管理只管群）。
+func (r *ChatPGRepo) AdminGroupDetail(ctx context.Context, convID int64) (*chat.GroupSearchHit, error) {
+	var h chat.GroupSearchHit
+	err := r.pool.QueryRow(ctx, `
+		SELECT c.id, c.title, c.owner_id,
+		       (SELECT count(*) FROM chat_members m WHERE m.conversation_id = c.id)::int AS member_count,
+		       FALSE,
+		       c.searchable, c.dissolved_at IS NOT NULL
+		  FROM chat_conversations c
+		 WHERE c.id = $1 AND c.type = 'group'`, convID).
+		Scan(&h.ID, &h.Title, &h.OwnerID, &h.MemberCount, &h.Exact, &h.Searchable, &h.Dissolved)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperr.Errorf(apperr.CodeNotFound, "群不存在")
+		}
+		return nil, err
+	}
+	return &h, nil
+}
+
 // escapeLike 转义 ILIKE 的通配符。
 //
 // 不转义的话：搜 "%" 会返回全部结果；搜 "a_b" 会把下划线当单字符通配。

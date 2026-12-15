@@ -199,12 +199,34 @@ func (s *PGIdentityStore) ListUsers(ctx context.Context, f model.UserListFilter)
 	if f.Status != nil {
 		add("u.status = $%d", int16(*f.Status))
 	}
+	// 隐私开关筛选（2026-12-15）：画像不存在时按列默认值（searchable=true,
+	// anonymous_mode=false）参与筛选，所以用 COALESCE 而不是直接 p.searchable
+	// ——两者语义不同：NULL = 还没建画像，用户实际享受的是默认值。
+	//
+	// 这段**不带参数**（字面量 TRUE/FALSE），所以不走 add()：
+	// add() 的 clause 格式串里必须有 %d 占位，否则 fmt.Sprintf 会拼出
+	// "%!(EXTRA ...)" 把 SQL 弄坏。无参条件直接 append 进 where。
+	if f.Searchable != nil {
+		if *f.Searchable {
+			where = append(where, "COALESCE(p.searchable, TRUE) = TRUE")
+		} else {
+			where = append(where, "COALESCE(p.searchable, TRUE) = FALSE")
+		}
+	}
+	if f.AnonymousMode != nil {
+		if *f.AnonymousMode {
+			where = append(where, "COALESCE(p.anonymous_mode, FALSE) = TRUE")
+		} else {
+			where = append(where, "COALESCE(p.anonymous_mode, FALSE) = FALSE")
+		}
+	}
 	args = append(args, limit)
 
 	query := fmt.Sprintf(`
 		SELECT u.id, u.student_no, u.role, u.status, u.created_at,
 		       COALESCE(p.name, ''), COALESCE(p.college, ''),
-		       COALESCE(p.major, ''), COALESCE(p.class_name, ''), COALESCE(p.grade, '')
+		       COALESCE(p.major, ''), COALESCE(p.class_name, ''), COALESCE(p.grade, ''),
+		       COALESCE(p.searchable, TRUE), COALESCE(p.anonymous_mode, FALSE)
 		  FROM users u
 		  LEFT JOIN user_profiles p ON p.user_id = u.id
 		 WHERE %s
@@ -222,7 +244,8 @@ func (s *PGIdentityStore) ListUsers(ctx context.Context, f model.UserListFilter)
 		var it model.UserListItem
 		var role, status int16
 		if err := rows.Scan(&it.ID, &it.StudentNo, &role, &status, &it.CreatedAt,
-			&it.Name, &it.College, &it.Major, &it.ClassName, &it.Grade); err != nil {
+			&it.Name, &it.College, &it.Major, &it.ClassName, &it.Grade,
+			&it.Searchable, &it.AnonymousMode); err != nil {
 			return nil, err
 		}
 		it.Role = model.Role(role)

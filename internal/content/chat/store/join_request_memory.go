@@ -76,6 +76,71 @@ func (r *ChatMemoryRepo) SetConversationSearchable(_ context.Context, convID int
 	return nil
 }
 
+// ── 管理端群管理（2026-12-15）──────────────────────────────────────
+
+// AdminListGroups 实现 chat.Repo：管理端看全部群（含已关搜索、已解散）。
+//
+// 与 SearchGroups 分开（见 repo.go 说明）：这是管理端视图，
+// 不受 searchable 过滤；q 为空表示看全部（管理端列表默认）。
+func (r *ChatMemoryRepo) AdminListGroups(_ context.Context, q string, limit int, includeDissolved bool) ([]chat.GroupSearchHit, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []chat.GroupSearchHit
+	for _, c := range r.convs {
+		if c.Type != chat.TypeGroup {
+			continue
+		}
+		if !includeDissolved && c.Dissolved() {
+			continue
+		}
+		exact := q != "" && strconv.FormatInt(c.ID, 10) == q
+		// q 为空 = 不过滤群名（管理端默认看全部，不是只看名字含空串）。
+		if q != "" && !exact && !strings.Contains(c.Title, q) {
+			continue
+		}
+		members := 0
+		for _, m := range r.members[c.ID] {
+			_ = m
+			members++
+		}
+		out = append(out, chat.GroupSearchHit{
+			ID: c.ID, Title: c.Title, OwnerID: c.OwnerID, MemberCount: members,
+			Exact: exact, Searchable: c.Searchable, Dissolved: c.Dissolved(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Exact != out[j].Exact {
+			return out[i].Exact
+		}
+		return out[i].ID > out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// AdminGroupDetail 实现 chat.Repo：管理端看单个群（含已关搜索、已解散）。
+func (r *ChatMemoryRepo) AdminGroupDetail(_ context.Context, convID int64) (*chat.GroupSearchHit, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	c, ok := r.convs[convID]
+	if !ok || c.Type != chat.TypeGroup {
+		return nil, apperr.Errorf(apperr.CodeNotFound, "群不存在")
+	}
+	members := 0
+	for _, m := range r.members[c.ID] {
+		_ = m
+		members++
+	}
+	return &chat.GroupSearchHit{
+		ID: c.ID, Title: c.Title, OwnerID: c.OwnerID, MemberCount: members,
+		Searchable: c.Searchable, Dissolved: c.Dissolved(),
+	}, nil
+}
+
 // CreateJoinRequest 实现 chat.Repo。
 func (r *ChatMemoryRepo) CreateJoinRequest(_ context.Context, convID, userID int64, message string) (*chat.JoinRequest, bool, error) {
 	r.mu.Lock()

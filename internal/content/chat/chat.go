@@ -111,6 +111,10 @@ type GroupSearchHit struct {
 	MemberCount int
 	// Exact 表示这是「纯数字精确匹配到群 id」的那一条。
 	Exact bool
+	// Searchable / Dissolved 只在管理端视图（AdminListGroups / AdminGroupDetail）
+	// 里取真实值；用户搜索恒为 true / false（因为已筛掉）。
+	Searchable bool
+	Dissolved  bool
 }
 
 // Muted 判断群当前是否处于全群禁言状态。

@@ -198,7 +198,12 @@ type UserRow struct {
 	Major     string `json:"major,omitempty"`
 	ClassName string `json:"className,omitempty"`
 	Grade     string `json:"grade,omitempty"`
-	CreatedAt string `json:"createdAt"`
+	// Searchable / AnonymousMode 是用户的隐私开关（2026-12-15）。
+	// 管理端列表要能直接看出「这人是否隐身」，否则排查「为什么搜不到」
+	// 得逐个点开；画像不存在时按默认值（true / false）展示。
+	Searchable    bool   `json:"searchable"`
+	AnonymousMode bool   `json:"anonymousMode"`
+	CreatedAt     string `json:"createdAt"`
 }
 
 // ProfileView 是管理端看到的完整画像。
@@ -251,9 +256,18 @@ type ProfileView struct {
 	//
 	// 这三项只在「查看完整信息」时有意义：排查异常登录、判断账号是否被盗用。
 	// 它们属于账号行为数据，同样只对超管返回。
+	// LastLoginAt 是上次登录时间。
 	LastLoginIP     string `json:"lastLoginIp,omitempty"`
 	LastLoginDevice string `json:"lastLoginDevice,omitempty"`
 	LastLoginAt     string `json:"lastLoginAt,omitempty"`
+
+	// ── 隐私开关（2026-12-15）：管理端只读 ────────────────────
+	//
+	// 只读是刻意的：改用户的隐私设置是用户自己的权利，管理端不应替他关掉
+	// （那是「管理员替你隐身」——可能被用来藏人）。要看就看得见，改让用户改。
+	Searchable    bool     `json:"searchable"`
+	AnonymousMode bool     `json:"anonymousMode"`
+	PublicFields  []string `json:"publicFields"`
 }
 
 // ListResult 是一页用户。
@@ -285,6 +299,12 @@ func (s *UserAdminService) List(ctx context.Context, f ListQuery) (ListResult, e
 		st := platform.UserStatus(*f.Status)
 		filter.Status = &st
 	}
+	if f.Searchable != nil {
+		filter.Searchable = f.Searchable
+	}
+	if f.AnonymousMode != nil {
+		filter.AnonymousMode = f.AnonymousMode
+	}
 
 	rows, err := s.admin.ListUsers(ctx, filter)
 	if err != nil {
@@ -303,6 +323,7 @@ func (s *UserAdminService) List(ctx context.Context, f ListQuery) (ListResult, e
 			Role: int16(it.Role), Status: int16(it.Status),
 			College: it.College, Major: it.Major,
 			ClassName: it.ClassName, Grade: it.Grade,
+			Searchable: it.Searchable, AnonymousMode: it.AnonymousMode,
 			CreatedAt: it.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
 		})
 	}
@@ -360,6 +381,11 @@ func (s *UserAdminService) ProfileOf(ctx context.Context, actorID int64, actorRo
 	v.PoliticalStatus = p.PoliticalStatus
 	v.Specialty = p.Specialty
 	v.AvatarURL = p.AvatarURL
+	// 隐私开关：基础档就返回（不是敏感信息，管理员排障要用）。
+	// PublicFields 复制一份，避免调用方拿到 store 的底层切片。
+	v.Searchable = p.Searchable
+	v.AnonymousMode = p.AnonymousMode
+	v.PublicFields = append([]string{}, p.PublicFields...)
 	if !p.UpdatedAt.IsZero() {
 		v.UpdatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)
 	}
@@ -406,8 +432,11 @@ type ListQuery struct {
 	Keyword string
 	Role    *int16
 	Status  *int16
-	AfterID int64
-	Limit   int
+	// Searchable / AnonymousMode 筛选隐私开关（2026-12-15）。nil = 不筛。
+	Searchable    *bool
+	AnonymousMode *bool
+	AfterID       int64
+	Limit         int
 }
 
 // SetRole 改某个用户的角色。

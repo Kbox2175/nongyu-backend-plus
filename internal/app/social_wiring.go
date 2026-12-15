@@ -124,6 +124,8 @@ func assembleSocial(
 	chat.RegisterGroupMgmt(engine, chatSvc, currentUserIDOf)
 	// 群搜索与「可被搜索」开关（migrations/0036）。
 	chat.RegisterSearch(engine, chatSvc, currentUserIDOf)
+	// 把 chatSvc 挂出来给管理端段用（adminGroup 在 assemble_domains 后段才建）。
+	d.chatSvc = chatSvc
 
 	// 用户搜索：放在这里而不是 identity 的装配点，因为要注入 isFriend 判定
 	// （friendSvc 到这一步才装配好）。身份域本身不 import friend 域。

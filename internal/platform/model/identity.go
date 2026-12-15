@@ -215,6 +215,10 @@ type UserListFilter struct {
 	Role *Role
 	// Status 精确匹配状态；nil 表示不筛。
 	Status *UserStatus
+	// Searchable 筛选「是否可被搜索」；nil 表示不筛（2026-12-15）。
+	Searchable *bool
+	// AnonymousMode 筛选「是否完全匿名」；nil 表示不筛（2026-12-15）。
+	AnonymousMode *bool
 	// AfterID 是游标：只返回 id > AfterID 的记录（按 id 升序）。
 	//
 	// 用 id 游标而不是 OFFSET：用户表只增不减，OFFSET 在深分页时会扫掉
@@ -236,6 +240,10 @@ type UserListItem struct {
 	Major     string
 	ClassName string
 	Grade     string
+	// Searchable / AnonymousMode 是画像里的隐私开关（2026-12-15）。
+	// 取画像实际值；画像不存在时为 false（未建画像的用户还没开过任何开关）。
+	Searchable    bool
+	AnonymousMode bool
 }
 
 // UserAdminRepo 是管理端专有的用户读/写能力。

@@ -101,6 +101,24 @@ func adminListUsersHandler(svc *UserAdminService) gin.HandlerFunc {
 			s16 := int16(v)
 			q.Status = &s16
 		}
+		// 隐私开关筛选（2026-12-15）：只认 true/false，其它值报 400
+		// ——静默当「不筛」会让管理员以为筛过了。
+		if raw := c.Query("searchable"); raw != "" {
+			v, err := strconv.ParseBool(raw)
+			if err != nil {
+				apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "searchable 只支持 true/false"))
+				return
+			}
+			q.Searchable = &v
+		}
+		if raw := c.Query("anonymousMode"); raw != "" {
+			v, err := strconv.ParseBool(raw)
+			if err != nil {
+				apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "anonymousMode 只支持 true/false"))
+				return
+			}
+			q.AnonymousMode = &v
+		}
 
 		res, err := svc.List(c.Request.Context(), q)
 		if err != nil {

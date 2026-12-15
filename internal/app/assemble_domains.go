@@ -70,15 +70,19 @@ type domainDeps struct {
 	renewDone   <-chan struct{}
 	flushDone   <-chan struct{}
 	// persistPurgeDone 是缓存持久层清理循环的结束信号（未启用持久层时为 nil）。
-	persistPurgeDone    <-chan struct{}
-	cancelPersistPurge  context.CancelFunc
-	notifier            *notify.Notifier
-	trackSvc            *track.Service
-	weatherDone         <-chan struct{}
-	chatHub             *chat.Hub
-	chatHubCancel       context.CancelFunc
-	chatHubDone         <-chan struct{}
-	closeChatBus        func() error
+	persistPurgeDone   <-chan struct{}
+	cancelPersistPurge context.CancelFunc
+	notifier           *notify.Notifier
+	trackSvc           *track.Service
+	weatherDone        <-chan struct{}
+	chatHub            *chat.Hub
+	chatHubCancel      context.CancelFunc
+	chatHubDone        <-chan struct{}
+	closeChatBus       func() error
+	// chatSvc 是聊天域服务，由 assembleSocial 构造后挂出来，
+	// 让管理端路由段（adminGroup 在本函数后面才建）能注册 chat.RegisterAdmin。
+	// 只在 cfg.AuthKey 非空时非 nil。
+	chatSvc             *chat.Service
 	cancelRankRecompute context.CancelFunc
 	rankRecomputeDone   <-chan struct{}
 }
@@ -937,6 +941,13 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		// 按学号读画像：与 /admin/* 同一套门槛（admin 会话 + role>=1）。
 		if id.userSvc != nil {
 			identityuser.RegisterAdmin(adminGroup, id.userSvc, id.store)
+		}
+		// 群管理端（2026-12-15）：列表 / 详情 / 强制开关群搜索。
+		// chatSvc 由 assembleSocial 构造并挂到 d 上；未启用社交域时（无 AUTH_KEY）
+		// 为 nil，此时跳过（没有会话就无从校验 admin，组本身也不会建）。
+		if d.chatSvc != nil {
+			chat.RegisterAdmin(adminGroup, d.chatSvc)
+			logger.Info("管理端群管理已装配：GET/PATCH /admin/groups*")
 		}
 
 		// ── 管理端用户管理 ────────────────────────────────────────
