@@ -49,71 +49,7 @@ func RegisterAdmin(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	r.DELETE("/admin/releases/:versionCode", deleteReleaseHandler(svc))
 }
 
-// ---------- 响应形状 ----------
-
-// latestView 是 /latest 的响应体。
-//
-// 刻意只给客户端**需要**的字段：objectKey 与对象存储信息一律不下发。
-type latestView struct {
-	// HasRelease=false 表示该应用还没有任何已发布版本（正常态，不是错误）。
-	HasRelease              bool   `json:"hasRelease"`
-	ApplicationID           string `json:"applicationId,omitempty"`
-	VersionCode             int64  `json:"versionCode,omitempty"`
-	VersionName             string `json:"versionName,omitempty"`
-	MinSdk                  int    `json:"minSdk,omitempty"`
-	MinSupportedVersionCode int64  `json:"minSupportedVersionCode,omitempty"`
-	Changelog               string `json:"changelog,omitempty"`
-	Size                    int64  `json:"size,omitempty"`
-	SHA256                  string `json:"sha256,omitempty"`
-	// DownloadURL 只指向本服务，**不是**对象存储地址或预签名 URL。
-	DownloadURL string `json:"downloadUrl,omitempty"`
-	UpdatedAt   string `json:"updatedAt,omitempty"`
-}
-
-// releaseView 是上传成功后的响应体（不含对象 key 等内部字段）。
-type releaseView struct {
-	ApplicationID           string `json:"applicationId"`
-	VersionCode             int64  `json:"versionCode"`
-	VersionName             string `json:"versionName"`
-	MinSdk                  int    `json:"minSdk,omitempty"`
-	MinSupportedVersionCode int64  `json:"minSupportedVersionCode,omitempty"`
-	Changelog               string `json:"changelog,omitempty"`
-	Size                    int64  `json:"size"`
-	SHA256                  string `json:"sha256"`
-	DownloadURL             string `json:"downloadUrl"`
-	CreatedAt               string `json:"createdAt"`
-}
-
-func toLatestView(rec *Release) latestView {
-	return latestView{
-		HasRelease:              true,
-		ApplicationID:           rec.AppID,
-		VersionCode:             rec.VersionCode,
-		VersionName:             rec.VersionName,
-		MinSdk:                  rec.MinSdk,
-		MinSupportedVersionCode: rec.MinSupportedVersionCode,
-		Changelog:               rec.Changelog,
-		Size:                    rec.Size,
-		SHA256:                  rec.SHA256,
-		DownloadURL:             DownloadPath(rec.VersionCode),
-		UpdatedAt:               rec.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
-	}
-}
-
-func toReleaseView(rec *Release) releaseView {
-	return releaseView{
-		ApplicationID:           rec.AppID,
-		VersionCode:             rec.VersionCode,
-		VersionName:             rec.VersionName,
-		MinSdk:                  rec.MinSdk,
-		MinSupportedVersionCode: rec.MinSupportedVersionCode,
-		Changelog:               rec.Changelog,
-		Size:                    rec.Size,
-		SHA256:                  rec.SHA256,
-		DownloadURL:             DownloadPath(rec.VersionCode),
-		CreatedAt:               rec.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
-	}
-}
+// ---------- 响应形状已移 to view.go ----------
 
 // ---------- App 侧 handler ----------
 
@@ -191,7 +127,32 @@ func packHandler(svc *Service) gin.HandlerFunc {
 // 流式是硬要求：安装包可达数百 MB，读进内存会让并发下载变成内存放大。
 // 头里带整包 sha256 与长度，客户端下完即可校验字节完整性（本域不校验
 // 包内容，但「你下到的和服务器存的是不是同一份」必须可证）。
+//
+// ## 断点续传（契约 §3.1.1）
+//
+// 移动网络下大包易断，支持 RFC 7233 **单区间** Range：
+//   - 无 Range / 语法非法 / 多区间 → 200 整包（规范允许忽略，比 400 更稳）；
+//   - 合法且起点 < size → 206 + Content-Range + 该段字节；
+//   - 起点 ≥ size → 416 + `Content-Range: bytes */size`，无 body。
+//
+// 所有响应都带 `Accept-Ranges: bytes`；206 同样带**整包** sha256
+// （客户端须拼接完再校验，不是逐段校验）。
+//
+// 实现上不给 `ObjectStore` 加带 offset 的方法：它的 `Get` 返回
+// `io.ReadCloser` 且被皮肤包等域共用，扩接口面代价大于收益。
+// 这里用「跳过 N 字节 + io.CopyN 限长」，对 MinIO 与内存实现都成立。
 func writePack(c *gin.Context, svc *Service, rec *Release) {
+	start, end, partial, satisfiable := parseSingleRange(c.GetHeader("Range"), rec.Size)
+
+	c.Header("Accept-Ranges", "bytes")
+
+	if !satisfiable {
+		// 起点越界：按规范回 416 并告知总长，客户端据此重判残片。
+		c.Header("Content-Range", "bytes */"+strconv.FormatInt(rec.Size, 10))
+		c.Status(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+
 	rc, err := svc.OpenPack(c.Request.Context(), rec)
 	if err != nil {
 		apperr.WriteGin(c, err)
@@ -202,13 +163,101 @@ func writePack(c *gin.Context, svc *Service, rec *Release) {
 	c.Header("Content-Type", ApkContentType)
 	c.Header("Content-Disposition", "attachment")
 	c.Header(SHA256Header, rec.SHA256)
-	c.Header("Content-Length", strconv.FormatInt(rec.Size, 10))
-	c.Status(http.StatusOK)
-	if _, err := io.Copy(c.Writer, rc); err != nil {
-		// 头已发出，无法改成错误响应；只记录（客户端会因长度不符 + sha256
-		// 不匹配而发现截断，这正是 SHA256Header 存在的意义之一）。
+
+	if !partial {
+		c.Header("Content-Length", strconv.FormatInt(rec.Size, 10))
+		c.Status(http.StatusOK)
+		if _, err := io.Copy(c.Writer, rc); err != nil {
+			// 头已发出，无法改成错误响应；只记录（客户端会因长度不符 + sha256
+			// 不匹配而发现截断，这正是 SHA256Header 存在的意义之一）。
+			_ = c.Error(err)
+		}
+		return
+	}
+
+	// 跳过前缀：Range 请求会先读到这里才返回，量级对续传可接受。
+	if start > 0 {
+		if _, err := io.CopyN(io.Discard, rc, start); err != nil {
+			// 尚未写响应体，可以改状态码。
+			if !c.Writer.Written() {
+				apperr.WriteGin(c, err)
+			} else {
+				_ = c.Error(err)
+			}
+			return
+		}
+	}
+	length := end - start + 1
+	c.Header("Content-Range", "bytes "+strconv.FormatInt(start, 10)+"-"+
+		strconv.FormatInt(end, 10)+"/"+strconv.FormatInt(rec.Size, 10))
+	c.Header("Content-Length", strconv.FormatInt(length, 10))
+	c.Status(http.StatusPartialContent)
+	if _, err := io.CopyN(c.Writer, rc, length); err != nil {
 		_ = c.Error(err)
 	}
+}
+
+// parseSingleRange 解析单区间 Range 头（契约 §3.1.1）。
+//
+// 返回 (start, end) 为闭区间；partial 表示是否命中区间（false = 回整包）；
+// satisfiable=false 表示请求区间整体越界，调用方应回 416。
+//
+// 容错口径：头为空、单位不是 bytes、缺 `-`、数字非法、`end < start`、
+// 以及**多区间（含逗号）**一律当作「没有可用的 Range」→ 回整包 200。
+// 这是 RFC 7233 允许的服务端行为，也比 400 更不容易让客户端卡死。
+func parseSingleRange(header string, size int64) (start, end int64, partial, satisfiable bool) {
+	header = strings.TrimSpace(header)
+	if header == "" || strings.Contains(header, ",") {
+		return 0, 0, false, true
+	}
+	const unit = "bytes="
+	if !strings.HasPrefix(header, unit) {
+		return 0, 0, false, true
+	}
+	spec := strings.TrimPrefix(header, unit)
+	dash := strings.IndexByte(spec, '-')
+	if dash < 0 {
+		return 0, 0, false, true
+	}
+	startStr := strings.TrimSpace(spec[:dash])
+	endStr := strings.TrimSpace(spec[dash+1:])
+
+	// size 为 0 的对象无法满足任何区间（也没有可回的字节）。
+	if size <= 0 {
+		return 0, 0, false, false
+	}
+
+	if startStr == "" {
+		// `bytes=-n`：末尾 n 字节
+		n, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || n <= 0 {
+			return 0, 0, false, true
+		}
+		if n > size {
+			n = size
+		}
+		return size - n, size - 1, true, true
+	}
+
+	s, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || s < 0 {
+		return 0, 0, false, true
+	}
+	if s >= size {
+		return 0, 0, false, false
+	}
+	if endStr == "" {
+		// `bytes=a-`：从 a 到末尾
+		return s, size - 1, true, true
+	}
+	e, err := strconv.ParseInt(endStr, 10, 64)
+	if err != nil || e < s {
+		return 0, 0, false, true
+	}
+	if e >= size {
+		e = size - 1
+	}
+	return s, e, true, true
 }
 
 // ---------- 管理端 handler ----------

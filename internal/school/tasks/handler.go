@@ -71,12 +71,6 @@ func recipesHandler(svc *Service) gin.HandlerFunc {
 	}
 }
 
-// errorResponse 与其它子域保持同形。
-type errorResponse struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
 // requireUserID 从认证上下文取身份。
 //
 // **绝不**读请求体里的 userID（ADR-0001）：否则任何人都能读写别人的任务板。
@@ -111,82 +105,7 @@ func parseUserID(c *gin.Context) (int64, bool) {
 	return v, true
 }
 
-// boardItemView 是任务板单条的对外视图。
-//
-// 单独定义而不是直接序列化 Item：Item 里有 UserID 等内部字段，
-// 直接透出会把「谁的任务」带进响应（同一响应体被转发或落日志时即泄漏）。
-type boardItemView struct {
-	TaskKey     string `json:"taskKey"`
-	ClassID     string `json:"classId"`
-	TaskID      string `json:"taskId"`
-	CourseName  string `json:"courseName"`
-	TaskName    string `json:"taskName"`
-	TaskType    string `json:"taskType,omitempty"`
-	Deadline    string `json:"deadline,omitempty"`
-	Status      string `json:"status"`
-	CanSubmit   bool   `json:"canSubmit"`
-	CanResubmit bool   `json:"canResubmit"`
-
-	IsNew        bool   `json:"isNew"`
-	Read         bool   `json:"read"`
-	Dismissed    bool   `json:"dismissed"`
-	FirstSeenAt  string `json:"firstSeenAt"`
-	LastSyncedAt string `json:"lastSyncedAt"`
-}
-
-func viewOf(it Item) boardItemView {
-	v := boardItemView{
-		TaskKey:      it.TaskKey,
-		ClassID:      it.ClassID,
-		TaskID:       it.TaskID,
-		CourseName:   it.CourseName,
-		TaskName:     it.TaskName,
-		TaskType:     it.TaskType,
-		Status:       it.Status,
-		CanSubmit:    it.CanSubmit,
-		CanResubmit:  it.CanResubmit,
-		IsNew:        it.IsNew(),
-		Read:         it.ReadAt != nil,
-		Dismissed:    it.DismissedAt != nil,
-		FirstSeenAt:  formatTime(&it.FirstSeenAt),
-		LastSyncedAt: formatTime(&it.LastSyncedAt),
-	}
-	if it.Deadline != nil {
-		v.Deadline = it.Deadline.Format(time.RFC3339)
-	}
-	return v
-}
-
-func formatTime(t *time.Time) string {
-	if t == nil || t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
-}
-
-// summaryView 是汇总视图。
-type summaryView struct {
-	Total           int    `json:"total"`
-	Unsubmitted     int    `json:"unsubmitted"`
-	Unread          int    `json:"unread"`
-	NearestDeadline string `json:"nearestDeadline,omitempty"`
-}
-
-// syncStateView 是同步水位视图。
-//
-// Stale 让客户端知道「这次拿的是旧数据」：同步失败时后端不清库，
-// 只把 stale 置 true，避免一次网络抖动就把任务板清空。
-type syncStateView struct {
-	LastSyncAt string `json:"lastSyncAt,omitempty"`
-	Stale      bool   `json:"stale"`
-}
-
-// boardResponse 是 GET /school/tasks/board 的响应。
-type boardResponse struct {
-	Items     []boardItemView `json:"items"`
-	Summary   summaryView     `json:"summary"`
-	SyncState syncStateView   `json:"syncState"`
-}
+// ---------- 响应体 / 请求体 / 视图转换已移 to view.go / request.go ----------
 
 func boardHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -230,19 +149,6 @@ func boardHandler(svc *Service) gin.HandlerFunc {
 
 // syncRequest 是 POST /school/tasks/sync 的请求体。
 //
-// op 区分两种写：op=sync（回传解析结果，默认）与 op=ack（标记已读/忽略）。
-// 合并成一个端点是决策④的结果——两者都是写、都走认证、都要幂等。
-type syncRequest struct {
-	Op        string       `json:"op"`
-	Semester  string       `json:"semester"`
-	FetchedAt string       `json:"fetchedAt"`
-	Courses   []SyncCourse `json:"courses"`
-
-	// op=ack 时使用。
-	Action   string   `json:"action"`
-	TaskKeys []string `json:"taskKeys"`
-}
-
 func syncHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID, ok := parseUserID(c)
@@ -350,23 +256,6 @@ func writeSyncError(c *gin.Context, err error) {
 
 // ── 推送设备（P3）──────────────────────────────────────────
 
-// registerDeviceRequest 是设备注册请求体。
-//
-// 只收设备自身的属性；userID 永远来自认证上下文，不接受 body 传入
-// （否则可以给别人的账号注册推送，从而接收别人的作业提醒）。
-type registerDeviceRequest struct {
-	Platform string `json:"platform"`
-	Token    string `json:"token"`
-	APNSEnv  string `json:"apnsEnv"`
-	DeviceID string `json:"deviceId"`
-}
-
-// registerDeviceResponse 是注册成功回执。
-type registerDeviceResponse struct {
-	OK       bool   `json:"ok"`
-	Platform string `json:"platform"`
-}
-
 func registerDeviceHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID, ok := parseUserID(c)
@@ -403,11 +292,6 @@ func registerDeviceHandler(svc *Service) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, registerDeviceResponse{OK: true, Platform: d.Platform})
 	}
-}
-
-// unregisterDeviceResponse 是禁用回执。
-type unregisterDeviceResponse struct {
-	Disabled int `json:"disabled"`
 }
 
 // unregisterDeviceHandler 在登出时禁用本机令牌。

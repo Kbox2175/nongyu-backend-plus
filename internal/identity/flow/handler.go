@@ -40,53 +40,6 @@ func Register(r gin.IRouter, svc *Service, issuer TokenIssuer) {
 	r.POST("/identity/mailcode/send", sendMailCodeHandler(svc))
 }
 
-type loginReq struct {
-	Method   string `json:"method"` // school / password / mailcode / idcard
-	DeviceID string `json:"deviceId"`
-
-	// school
-	SchoolMethod string `json:"schoolMethod"` // password / wechat / phone
-	StudentNo    string `json:"studentNo"`
-	Password     string `json:"password"`
-	Phone        string `json:"phone"`
-	Code         string `json:"code"`
-	WechatCode   string `json:"wechatCode"`
-	// school：客户端已完成学校登录，交上来的凭据
-	Ticket string `json:"ticket"`
-	Cookie string `json:"cookie"`
-	// GoAdminTgt 是统一身份认证的全局登录态 cookie；教务取数（专业/班级/年级）需要它。
-	GoAdminTgt string `json:"goAdminTgt"`
-	// XSGZToken 是学工系统的 access token；唯一数据源取全量档案需要它。
-	XSGZToken string `json:"xsgzToken"`
-
-	// mailcode
-	Email string `json:"email"`
-
-	// idcard
-	IDCardSuffix4 string `json:"idCardSuffix4"`
-	NameInitials  string `json:"nameInitials"`
-}
-
-type loginResp struct {
-	Token string `json:"token"`
-	// ExpiresAt 用 Unix 秒，避免时区歧义。
-	ExpiresAt int64 `json:"expiresAt"`
-	IsNew     bool  `json:"isNew"`
-	// ProfileIncomplete 为真表示专业/班级/年级暂缺（教务源没抓到），登录本身成功。
-	ProfileIncomplete bool `json:"profileIncomplete"`
-	User              struct {
-		ID        int64  `json:"id"`
-		StudentNo string `json:"studentNo"`
-		Name      string `json:"name"`
-		Nickname  string `json:"nickname"`
-		College   string `json:"college"`
-		Major     string `json:"major"`
-		ClassName string `json:"className"`
-		Grade     string `json:"grade"`
-		AvatarURL string `json:"avatarUrl"`
-	} `json:"user"`
-}
-
 func loginHandler(svc *Service, issuer TokenIssuer) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req loginReq

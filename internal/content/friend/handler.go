@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -67,39 +66,9 @@ func withUser(userIDOf UserIDFunc, h userHandler) gin.HandlerFunc {
 	}
 }
 
-// ---------- 视图（只含关系字段；用户画像由客户端另查） ----------
-
-type requestView struct {
-	ID         int64     `json:"id"`
-	FromUserID int64     `json:"fromUserId"`
-	ToUserID   int64     `json:"toUserId"`
-	Message    string    `json:"message"`
-	Status     string    `json:"status"`
-	CreatedAt  time.Time `json:"createdAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
-}
-
-func toRequestView(r *Request) requestView {
-	return requestView{ID: r.ID, FromUserID: r.FromUserID, ToUserID: r.ToUserID, Message: r.Message,
-		Status: string(r.Status), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
-}
-
-type friendView struct {
-	UserID    int64     `json:"userId"`
-	CreatedAt time.Time `json:"createdAt"`
-}
-
-type listResponse[T any] struct {
-	Items []T    `json:"items"`
-	Next  string `json:"next,omitempty"`
-}
+// ---------- 视图 / 请求体已移 to view.go / request.go ----------
 
 // ---------- handlers ----------
-
-type sendBody struct {
-	ToUserID int64  `json:"toUserId"`
-	Message  string `json:"message"`
-}
 
 func sendHandler(svc *Service) userHandler {
 	return func(c *gin.Context, me int64) {

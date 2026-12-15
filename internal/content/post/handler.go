@@ -2,10 +2,8 @@ package post
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -79,111 +77,7 @@ func RegisterAdmin(r gin.IRouter, svc *Service) {
 	r.POST("/admin/posts/:id/reject", adminModerateHandler(svc, false))
 }
 
-// ---------- 响应体（camelCase）----------
-
-// publicView 是读者侧看到的帖子形状。
-//
-// **不含 authorId**：帖子对读者匿名（User Story 18）。作者本人靠 isMine 识别。
-type publicView struct {
-	ID            int64      `json:"id"`
-	Board         string     `json:"board"`
-	Title         string     `json:"title"`
-	Body          string     `json:"body"`
-	Attachments   []string   `json:"attachments,omitempty"`
-	AttachmentURL []string   `json:"attachmentUrls,omitempty"`
-	PublishedAt   time.Time  `json:"publishedAt"`
-	EditedAt      *time.Time `json:"editedAt"`
-	IsMine        bool       `json:"isMine"`
-	// Anonymous 告诉客户端这条帖子是匿名发布的，展示作者时应显示
-	// 「匿名用户」而不是昵称。作者本人与管理员仍可据此知道真相。
-	Anonymous bool `json:"anonymous"`
-	// Status 是帖子状态：published / pending / rejected。
-	//
-	// 客户端据此决定是否显示「审核中」标记。公开列表只会出现 published，
-	// 所以这个字段主要对「我的帖子」有意义——作者要能看出
-	// 自己哪条还没通过审核，而不是以为帖子丢了。
-	Status string `json:"status"`
-	// ModerationReason 是机器审核命中的说明（给作者看）。
-	// 只在作者自己的列表里有值，公开列表恒为空串（省略）。
-	ModerationReason string `json:"moderationReason,omitempty"`
-	// 反应状态：**只有登录用户**看到自己的；匿名读者恒 false。
-	// 这两个字段不进列表响应（列表不逐条查反应，成本高且用途低）。
-	LikedByMe     bool `json:"likedByMe"`
-	FavoritedByMe bool `json:"favoritedByMe"`
-	// 互动计数（不透出内部热度分 hotScore）。
-	ClickCount    int `json:"clickCount"`
-	LikeCount     int `json:"likeCount"`
-	FavoriteCount int `json:"favoriteCount"`
-	ReplyCount    int `json:"replyCount"`
-	// Detail 是结构化字段（如教师评价的 teacherName/courseName/rating）。
-	// 空对象省略，避免非评价贴被塞一个 "detail":{} 噪音字段。
-	Detail map[string]any `json:"detail,omitempty"`
-}
-
-// adminView 多带真实作者（管理端处理问题时需要，且该读取记审计）。
-type adminView struct {
-	publicView
-	AuthorID int64 `json:"authorId"`
-}
-
-type replyView struct {
-	ID          int64     `json:"id"`
-	PostID      int64     `json:"postId"`
-	Body        string    `json:"body"`
-	PublishedAt time.Time `json:"publishedAt"`
-	// 留言作者**不下发**（匿名），但「我是否赞过这条留言」要下发，
-	// 否则前端无法把点赞按钮画成已选中态。
-	LikedByMe bool `json:"likedByMe"`
-}
-
-func toPublic(p *Post, viewerID int64) publicView {
-	return publicView{
-		ID: p.ID, Board: string(p.Board), Title: p.Title, Body: p.Body,
-		Attachments: p.Attachments, PublishedAt: p.PublishedAt,
-		EditedAt: p.EditedAt,
-		// isMine 只在有会话时可能为真；匿名读者恒 false。
-		IsMine:    viewerID > 0 && p.AuthorID == viewerID,
-		Anonymous: p.Anonymous,
-		// 状态默认 published：历史数据与未设状态的路径都按已发布处理，
-		// 避免客户端收到空串后不知道该怎么显示。
-		Status:           statusOrPublished(p.Status),
-		ModerationReason: p.ModerationReason,
-		ClickCount:       p.ClickCount,
-		LikeCount:        p.LikeCount,
-		FavoriteCount:    p.FavoriteCount,
-		ReplyCount:       p.ReplyCount,
-		Detail:           p.Detail,
-	}
-}
-
-func toAdmin(p *Post) adminView {
-	return adminView{publicView: toPublic(p, 0), AuthorID: p.AuthorID}
-}
-
-// statusOrPublished 把空状态补成 published。
-//
-// 与 store.statusOrDefault 同一语义，但这里是**展示层**：
-// 客户端不该收到空串状态（它不知道怎么显示）。两处都做是因为
-// 数据可能来自不同路径（库、内存、测试构造）。
-func statusOrPublished(s string) string {
-	if s == "" {
-		return StatusPublished
-	}
-	return s
-}
-
-type listResponse struct {
-	Items []publicView `json:"items"`
-	Next  string       `json:"next,omitempty"`
-}
-
-// typeRulesResponse 是类型配置快照的响应体。
-//
-// 用 {items:[...]} 而不是裸数组：与本仓其它列表端点一致，
-// 将来要加 total / schemaVersion 这类顶层字段时不用改形状。
-type typeRulesResponse struct {
-	Items []TypeRule `json:"items"`
-}
+// ---------- 响应体 / 视图转换已移 to view.go ----------
 
 // typeRulesHandler 返回全部已启用类型及其字段规则（含中文映射）。
 //
@@ -380,39 +274,24 @@ func getHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 
 // ---------- 会话侧 ----------
 
-type createRequest struct {
-	Board       string   `json:"board"`
-	Title       string   `json:"title"`
-	Body        string   `json:"body"`
-	Attachments []string `json:"attachments"`
-	// Anonymous 为真时对外不展示作者。省略即 false（实名），
-	// 与历史行为一致——老客户端不传这个字段也不受影响。
-	Anonymous bool `json:"anonymous"`
-	// Detail 是该类型的结构化字段（形状由规则表决定，服务端校验并剔除多余键）。
-	Detail map[string]any `json:"detail"`
-}
-
 func createHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		var in createRequest
-		if err := c.ShouldBindJSON(&in); err != nil {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
-			return
-		}
-		p, err := svc.Create(c.Request.Context(), uid, CreateInput{
-			Board: in.Board, Title: in.Title, Body: in.Body,
-			Attachments: in.Attachments, Anonymous: in.Anonymous, Detail: in.Detail,
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			var in createRequest
+			if err := c.ShouldBindJSON(&in); err != nil {
+				apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
+				return
+			}
+			p, err := svc.Create(c.Request.Context(), uid, CreateInput{
+				Board: in.Board, Title: in.Title, Body: in.Body,
+				Attachments: in.Attachments, Anonymous: in.Anonymous, Detail: in.Detail,
+			})
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, gin.H{"data": toPublic(p, uid)})
 		})
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, gin.H{"data": toPublic(p, uid)})
 	}
 }
 
@@ -426,92 +305,80 @@ func createHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 // 拆成两半会让「谁负责包 body」变得模糊。
 func uploadHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		// 归属来自已认证会话，交给 Service.Upload 登记 owner（修复「引用他人对象
-		// key 再删自己帖子清掉他人附件」的越权破坏）。
-		res, err := svc.Upload(c.Request.Context(), c.Request, uid)
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, res)
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			// 归属来自已认证会话，交给 Service.Upload 登记 owner（修复「引用他人对象
+			// key 再删自己帖子清掉他人附件」的越权破坏）。
+			res, err := svc.Upload(c.Request.Context(), c.Request, uid)
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, res)
+		})
 	}
 }
 
 // clickHandler 记录一次帖子点击（含防刷去重）。
 func clickHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		id, err := parseID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		counted, err := svc.RecordClick(c.Request.Context(), id, uid)
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"counted": counted})
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			id, err := parseID(c.Param("id"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			counted, err := svc.RecordClick(c.Request.Context(), id, uid)
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"counted": counted})
+		})
 	}
 }
 
 func replyHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		id, err := parseID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		var in struct {
-			Body string `json:"body"`
-		}
-		if err := c.ShouldBindJSON(&in); err != nil {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
-			return
-		}
-		r, err := svc.AddReply(c.Request.Context(), uid, id, in.Body)
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, gin.H{"data": replyView{
-			ID: r.ID, PostID: r.PostID, Body: r.Body, PublishedAt: r.PublishedAt,
-		}})
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			id, err := parseID(c.Param("id"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			var in struct {
+				Body string `json:"body"`
+			}
+			if err := c.ShouldBindJSON(&in); err != nil {
+				apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
+				return
+			}
+			r, err := svc.AddReply(c.Request.Context(), uid, id, in.Body)
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, gin.H{"data": replyView{
+				ID: r.ID, PostID: r.PostID, Body: r.Body, PublishedAt: r.PublishedAt,
+			}})
+		})
 	}
 }
 
 // reactHandler 处理对帖子的点赞/收藏。
 func reactHandler(svc *Service, userIDOf UserIDFunc, kind string, add bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		id, err := parseID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		if err := svc.React(c.Request.Context(), uid, string(TargetPost), id, kind, add); err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			id, err := parseID(c.Param("id"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			if err := svc.React(c.Request.Context(), uid, string(TargetPost), id, kind, add); err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		})
 	}
 }
 
@@ -522,60 +389,46 @@ func reactHandler(svc *Service, userIDOf UserIDFunc, kind string, add bool) gin.
 // 现在把 postID 一并交给 Service.ReactOnComment 校验 r.PostID == :id。
 func reactCommentHandler(svc *Service, userIDOf UserIDFunc, add bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		postID, err := parseID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		replyID, err := parseID(c.Param("replyId"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		if err := svc.ReactOnComment(c.Request.Context(), uid, postID, replyID, string(ReactionLike), add); err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			postID, err := parseID(c.Param("id"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			replyID, err := parseID(c.Param("replyId"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			if err := svc.ReactOnComment(c.Request.Context(), uid, postID, replyID, string(ReactionLike), add); err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		})
 	}
 }
 
 func patchHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		id, err := parseID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		var in struct {
-			Title       *string        `json:"title"`
-			Body        *string        `json:"body"`
-			Attachments *[]string      `json:"attachments"`
-			Detail      map[string]any `json:"detail"`
-		}
-		if err := c.ShouldBindJSON(&in); err != nil {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
-			return
-		}
-		p, err := svc.Update(c.Request.Context(), uid, id, UpdateInput{
-			Title: in.Title, Body: in.Body, Attachments: in.Attachments,
-			Detail: in.Detail,
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			id, err := parseID(c.Param("id"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			var in updateRequest
+			if err := c.ShouldBindJSON(&in); err != nil {
+				apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
+				return
+			}
+			p, err := svc.Update(c.Request.Context(), uid, id, in.toUpdateInput())
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"data": toPublic(p, uid)})
 		})
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"data": toPublic(p, uid)})
 	}
 }
 
@@ -585,26 +438,23 @@ func patchHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 // 防止调用方拿 A 帖的 id 去删 B 帖下的评论。
 func deleteReplyHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		postID, err := parseID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		replyID, err := parseID(c.Param("replyId"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		if err := svc.DeleteReply(c.Request.Context(), uid, postID, replyID); err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			postID, err := parseID(c.Param("id"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			replyID, err := parseID(c.Param("replyId"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			if err := svc.DeleteReply(c.Request.Context(), uid, postID, replyID); err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		})
 	}
 }
 
@@ -620,19 +470,12 @@ func adminUpdateHandler(svc *Service) gin.HandlerFunc {
 			apperr.WriteGin(c, err)
 			return
 		}
-		var in struct {
-			Title       *string        `json:"title"`
-			Body        *string        `json:"body"`
-			Attachments *[]string      `json:"attachments"`
-			Detail      map[string]any `json:"detail"`
-		}
+		var in updateRequest
 		if err := c.ShouldBindJSON(&in); err != nil {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
 			return
 		}
-		p, err := svc.AdminUpdate(c.Request.Context(), id, UpdateInput{
-			Title: in.Title, Body: in.Body, Attachments: in.Attachments, Detail: in.Detail,
-		})
+		p, err := svc.AdminUpdate(c.Request.Context(), id, in.toUpdateInput())
 		if err != nil {
 			apperr.WriteGin(c, err)
 			return
@@ -643,21 +486,18 @@ func adminUpdateHandler(svc *Service) gin.HandlerFunc {
 
 func deleteHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, ok := userIDOf(c)
-		if !ok {
-			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
-			return
-		}
-		id, err := parseID(c.Param("id"))
-		if err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		if err := svc.Delete(c.Request.Context(), uid, id); err != nil {
-			apperr.WriteGin(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		apperr.WithUser(c, userIDOf, func(uid int64) {
+			id, err := parseID(c.Param("id"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			if err := svc.Delete(c.Request.Context(), uid, id); err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		})
 	}
 }
 
@@ -752,9 +592,7 @@ func adminModerateHandler(svc *Service, approve bool) gin.HandlerFunc {
 			apperr.WriteGin(c, err)
 			return
 		}
-		var req struct {
-			Reason string `json:"reason"`
-		}
+		var req moderateRequest
 		// 空 body / 非法 JSON 都当作「没给理由」，不报错：
 		// 驳回动作本身不该因为 body 写错而失败。
 		_ = c.ShouldBindJSON(&req)
@@ -801,6 +639,3 @@ func decodeCursor(raw string) (PageCursor, error) {
 	}
 	return PageCursor{PublishedAt: c.Time, ID: c.ID}, nil
 }
-
-// 编译期确认：io 与 errors 都被用到（避免 import 冗余告警）。
-var _ = io.Discard

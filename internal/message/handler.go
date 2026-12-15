@@ -3,7 +3,6 @@ package message
 import (
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -48,40 +47,7 @@ func Register(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 
 // ---------- 响应体 ----------
 
-// messageView 是客户端看到的消息形状，字段名一律 camelCase（Spec 信封约定）。
-//
-// readAt / deletedAt **不用 omitempty**：nil 时显式输出 null，客户端才能观察到
-// 「通知 upsert 把 readAt 重置为 null（变回未读）」这一外部可观察行为。
-// source* / senderId 用 omitempty：内部信没有 source、通知没有实名发送者。
-type messageView struct {
-	ID             int64      `json:"id"`
-	RecipientID    int64      `json:"recipientId"`
-	Kind           string     `json:"kind"`
-	SourceDomain   string     `json:"sourceDomain,omitempty"`
-	SourceObjectID string     `json:"sourceObjectId,omitempty"`
-	Title          string     `json:"title"`
-	Body           string     `json:"body"`
-	Hits           int        `json:"hits"`
-	ReadAt         *time.Time `json:"readAt"`
-	DeletedAt      *time.Time `json:"deletedAt"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	SenderID       int64      `json:"senderId,omitempty"`
-}
-
-func toView(m *Message) messageView {
-	return messageView{
-		ID: m.ID, RecipientID: m.RecipientID, Kind: string(m.Kind),
-		SourceDomain: m.SourceDomain, SourceObjectID: m.SourceObjectID,
-		Title: m.Title, Body: m.Body, Hits: m.Hits,
-		ReadAt: m.ReadAt, DeletedAt: m.DeletedAt, CreatedAt: m.CreatedAt,
-		SenderID: m.SenderID,
-	}
-}
-
-type listResponse struct {
-	Items []messageView `json:"items"`
-	Next  string        `json:"next,omitempty"`
-}
+// ---------- 响应体 / 请求体已移 to view.go / request.go ----------
 
 // ---------- handlers ----------
 
@@ -205,17 +171,6 @@ func deleteHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	}
-}
-
-// createRequest 是 POST /messages 的入参。
-//
-// senderId **故意不在请求体里**：实名可见的内部信，发送者只能由会话注入，
-// 客户端自报会被忽略（ShouldBindJSON 没有该字段，JSON 里多写也不会覆盖）。
-type createRequest struct {
-	Kind        string `json:"kind"`
-	RecipientID int64  `json:"recipientId"`
-	Title       string `json:"title"`
-	Body        string `json:"body"`
 }
 
 func createMailHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {

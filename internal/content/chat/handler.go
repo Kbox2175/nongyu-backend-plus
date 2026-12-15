@@ -111,10 +111,6 @@ func uploadAttachmentHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc 
 	}
 }
 
-type openDirectRequest struct {
-	PeerID int64 `json:"peerId"`
-}
-
 func openDirectHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		me, ok := requireUser(c, userIDOf)
@@ -133,11 +129,6 @@ func openDirectHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, conv)
 	}
-}
-
-type createGroupRequest struct {
-	Title     string  `json:"title"`
-	MemberIDs []int64 `json:"memberIds"`
 }
 
 func createGroupHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
@@ -198,10 +189,6 @@ func getConversationHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, conv)
 	}
-}
-
-type addMembersRequest struct {
-	UserIDs []int64 `json:"userIds"`
 }
 
 func addMembersHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {

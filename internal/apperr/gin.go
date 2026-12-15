@@ -16,6 +16,29 @@ type ErrorResponse struct {
 	Message string `json:"message"`
 }
 
+// WithUser 是「取会话用户 → 未认证直接 401 → 有身份才执行」的统一包装。
+//
+// 为什么：每个 handler 都以同一段 6 行代码开头
+//
+//	uid, ok := userIDOf(c)
+//	if !ok {
+//	    apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
+//	    return
+//	}
+//
+// 全仓 18 处重复。抽到这里之后，handler 只需要写业务部分。
+//
+// **不改变 fail-closed 语义**：路由组虽已挂鉴权中间件，但 handler 仍必须在
+// 拿不到身份时拒绝（双保险）——这正是 WithUser 保留的行为。
+func WithUser(c *gin.Context, userIDOf func(*gin.Context) (int64, bool), fn func(uid int64)) {
+	uid, ok := userIDOf(c)
+	if !ok {
+		WriteGin(c, Errorf(CodeUnauthorized, "缺少已认证身份"))
+		return
+	}
+	fn(uid)
+}
+
 // WriteGin 把错误写进 gin 响应：领域错误按码映射状态，其它一律 500。
 //
 // 为什么把这个放进 apperr 而不是各域各写一份：此前 announcement / message /
