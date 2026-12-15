@@ -213,6 +213,38 @@ func (s *Service) Get(ctx context.Context, id int64) (*Item, error) {
 	return it, nil
 }
 
+// GetBySource 按「来源类型 + 上游 id」取单条（2026-12-15，详情页用）。
+//
+// 场景：客户端只知道上游活动 id（actId），不知道 feed 自己的 row id，
+// 所以不能走 Get(id)。用已有的 FindBySource 即可，一条 SQL 直达。
+//
+// ## 可见性与列表的区别（明确写在这里，避免以后各判各的）
+//
+//   - **过滤已软删**：删了就是不存在（与 Get 同口径）；
+//   - **不过滤过期 / 不套分层下沉**：expires_at 过期、二课帖已截止超 24h
+//     （LayerCold 之后不展示）是**列表的推荐语义**（列表只给「现在能用的」），
+//     而详情页看的是「这个活动本身」——活动办完了不代表它的信息该消失。
+//
+// 若不这样区分，会出现「列表里看不到、但详情页能拿到群号」之外的另一种
+// 不一致：列表里可能还能搜到（有搜索词时列表不筛过期），详情反而 404。
+// 现在详情恒为「存在且未删即可见」，与搜索的可达性一致。
+func (s *Service) GetBySource(ctx context.Context, st SourceType, sourceID int64) (*Item, error) {
+	if sourceID <= 0 {
+		return nil, ErrNotFound
+	}
+	it, err := s.repo.FindBySource(ctx, st, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if it == nil {
+		return nil, ErrNotFound
+	}
+	if !it.DeletedAt.IsZero() {
+		return nil, ErrNotFound
+	}
+	return it, nil
+}
+
 // EncodeCursor 把游标编成不透明串（供 handler 输出）。
 //
 // 为什么不复用 pagination.Encode：它只有 (Time, ID, Flag bool) 三个维度，

@@ -46,6 +46,14 @@ const (
 func Register(r gin.IRouter, svc *Service) {
 	r.GET("/feed", listHandler(svc))
 	r.GET("/feed/:id", detailHandler(svc))
+	// 按上游活动 id 取单条（2026-12-15）。
+	//
+	// 客户端点开活动详情时只知道上游 actId（= 来源 id），不知道 feed
+	// 自己的 row id，所以不能走 /feed/:id。这条用 FindBySource 一条 SQL 直达。
+	//
+	// 与 /feed/:id 的共存：/feed/secondclass/... 是静态段，gin 里静态段
+	// 优先于参数段（/feed/affinity 也是这么挂的）。
+	r.GET("/feed/secondclass/activities/:sourceId", bySourceHandler(svc))
 	// 二课帖回灌：客户端抓完 actList、解析成结构化字段后提交。
 	// 后端不代持 PU token（仓内既有决策），只用它做入库与分层。
 	r.POST("/feed/secondclass/activities", submitActivitiesHandler(svc))
@@ -489,6 +497,40 @@ func detailHandler(svc *Service) gin.HandlerFunc {
 			return
 		}
 		it, err := svc.Get(c.Request.Context(), id)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				c.JSON(http.StatusNotFound, errorResponse{
+					Code: codeNotFound, Message: "内容不存在",
+				})
+				return
+			}
+			c.JSON(http.StatusInternalServerError, errorResponse{
+				Code: codeInternal, Message: "读取内容失败",
+			})
+			return
+		}
+		c.JSON(http.StatusOK, viewOf(it))
+	}
+}
+
+// bySourceHandler 是 GET /feed/secondclass/activities/:sourceId：
+// 按上游活动 id 取单条（2026-12-15）。
+//
+// 响应形状与 /feed/:id 相同（itemView，含 payload）；
+// 未进流（或已软删）返回 404 feed_not_found。
+//
+// **不按列表的过期/分层规则过滤**：列表只给「现在能用的」，
+// 详情页看的是活动本身——活动办完了不代表信息该消失（见 Service.GetBySource）。
+func bySourceHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		sourceID, err := strconv.ParseInt(c.Param("sourceId"), 10, 64)
+		if err != nil || sourceID <= 0 {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code: codeInvalidParams, Message: "sourceId 需为正整数",
+			})
+			return
+		}
+		it, err := svc.GetBySource(c.Request.Context(), SourceSecondclassPost, sourceID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				c.JSON(http.StatusNotFound, errorResponse{
