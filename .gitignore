@@ -16,6 +16,10 @@ coverage.*
 .env
 .env.local
 *.env
+# .env 的备份/副本（.env.bak-*、.env.old 等）同样含真实凭据，一并忽略。
+# 早期只写了 .env 与 *.env，`.env.bak-20261215` 这种名字两者都不匹配。
+.env.*
+!.env.example
 
 # 编辑器 / 系统
 .idea/
