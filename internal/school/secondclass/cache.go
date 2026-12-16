@@ -15,9 +15,12 @@ package secondclass
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 )
 
@@ -81,16 +84,45 @@ type CacheSnapshot struct {
 //
 // `public` 是保留字命名空间，不是某个真实用户的 ID，因此不违背「不用他人身份当
 // 公共键」这条隔离原则（与教务 cacheDataKey 同一做法）。
-func cacheDataKey(userID string, dt DataType) string {
+func cacheDataKey(userID string, dt DataType, params map[string]string) string {
+	seg := cacheParamsSegment(dt, params)
 	if dt.IsShared() {
-		return "public:" + string(dt)
+		return "public:" + string(dt) + seg
 	}
-	return userID + ":" + string(dt)
+	return userID + ":" + string(dt) + seg
+}
+
+// cacheParamsSegment 把参数表压成缓存键的一段后缀。
+//
+// 为什么必须进键：同一 dataType 下不同参数（actId / page / actType 等）返回的是
+// 不同数据——键里不含参数就会串数据（actMemberList 的甲活动名单串给乙活动）。
+//
+// 为什么用摘要而不是明文：参数值是客户端输入（actId、搜索关键字，可能含中文），
+// 直接拼进键既不安全（冒号/`&`/空白可构造键）也不规范。先按 url.Values.Encode
+// 排序（同名参数名次序固定，保证 `?actId=1&page=2` 与 `?page=2&actId=1` 同键），
+// 再取 sha256 前 16 字节的十六进制。空值不算参数（`?page=` 等同缺省）。
+//
+// 参数化 dataType 的键恒带参数后缀；无参 dataType 的键不带（没有参数这一段）。
+func cacheParamsSegment(dt DataType, params map[string]string) string {
+	recipe, ok := RecipeFor(dt)
+	if !ok || len(recipe.Params) == 0 {
+		return ""
+	}
+	vals := url.Values{}
+	for name, v := range params {
+		if v == "" {
+			continue
+		}
+		vals.Set(name, v)
+	}
+	sum := sha256.Sum256([]byte(vals.Encode()))
+	return ":" + hex.EncodeToString(sum[:16])
 }
 
 // cacheInvalidateKey 是失效节流标记的键，与数据键同域但不会碰撞。
-func cacheInvalidateKey(userID string, dt DataType) string {
-	return userID + ":invalidate:" + string(dt)
+// 节流也带参数：同一用户不同活动的失效互不干扰。
+func cacheInvalidateKey(userID string, dt DataType, params map[string]string) string {
+	return userID + ":invalidate:" + string(dt) + cacheParamsSegment(dt, params)
 }
 
 // cacheReady 检查缓存写入/读取所需的两件能力是否就位。
@@ -108,11 +140,14 @@ func (s *Service) cacheReady() error {
 //
 // fallback=true 表示「客户端刚刚直连二课失败，请把旧数据给我」——只有这种调用会返回
 // Stale=true。fallback=false 时数据一旦超过该类的新鲜度窗口就当未命中。
-func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fallback bool) (CacheSnapshot, error) {
+//
+// params 是 recipe 声明的参数槽位的当前取值：带参 dataType 据此定位到该组参数
+// 自己的缓存（见 cacheDataKey）；无参 dataType 传 nil/空表即可。
+func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, params map[string]string, fallback bool) (CacheSnapshot, error) {
 	if s.cache == nil {
 		return CacheSnapshot{}, ErrCacheUnavailable
 	}
-	raw, err := s.cache.Get(ctx, cacheDataKey(userID, dt))
+	raw, err := s.cache.Get(ctx, cacheDataKey(userID, dt, params))
 	if err != nil {
 		return CacheSnapshot{}, err
 	}
@@ -124,7 +159,7 @@ func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fall
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		// 缓存里躺着解不开的东西：当未命中，并顺手清掉，避免后续每次都读坏值。
 		s.logger.Warn("缓存内容无法解析，按未命中处理并清除", "dataType", string(dt), "err", err)
-		if derr := s.cache.Delete(ctx, cacheDataKey(userID, dt)); derr != nil {
+		if derr := s.cache.Delete(ctx, cacheDataKey(userID, dt, params)); derr != nil {
 			s.logger.Warn("清除坏缓存失败", "dataType", string(dt), "err", derr)
 		}
 		return CacheSnapshot{}, ErrCacheMiss
@@ -151,7 +186,7 @@ func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fall
 //
 // 顺序是「先校验再写」：校验不过就回 InvalidPayloadError，且**一个字节都不写**，
 // 保证坏数据永远不会顶掉能读的旧数据（规格 §6.12 / 验收标准第 4 条）。
-func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, body []byte) (CacheSnapshot, error) {
+func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, params map[string]string, body []byte) (CacheSnapshot, error) {
 	if err := s.cacheReady(); err != nil {
 		return CacheSnapshot{}, err
 	}
@@ -185,7 +220,7 @@ func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, b
 	if err != nil {
 		return CacheSnapshot{}, fmt.Errorf("secondclass: 序列化缓存条目失败: %w", err)
 	}
-	if err := s.cache.Set(ctx, cacheDataKey(userID, dt), raw, redisRetention); err != nil {
+	if err := s.cache.Set(ctx, cacheDataKey(userID, dt, params), raw, redisRetention); err != nil {
 		s.audit(ctx, userID, "secondclass.record", "store_failed", string(dt))
 		return CacheSnapshot{}, fmt.Errorf("secondclass: 写缓存失败: %w", err)
 	}
@@ -202,7 +237,7 @@ func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, b
 // 用 TryAcquire 做间隔标记：它是「熔断返回 (false,nil)」的节流语义，
 // **不是** fail-closed 互斥（探索笔记「不要照抄」第 6 条）。熔断/不可判定时同样回
 // 429，宁可让客户端等一会儿，也不在缓存层故障时放开失效洪峰。
-func (s *Service) CacheInvalidate(ctx context.Context, userID string, dt DataType) error {
+func (s *Service) CacheInvalidate(ctx context.Context, userID string, dt DataType, params map[string]string) error {
 	if dt.IsShared() {
 		s.audit(ctx, userID, "secondclass.invalidate", "public_denied", string(dt))
 		return ErrPublicCacheReadOnly
@@ -210,7 +245,7 @@ func (s *Service) CacheInvalidate(ctx context.Context, userID string, dt DataTyp
 	if s.cache == nil {
 		return ErrCacheUnavailable
 	}
-	acquired, err := s.cache.TryAcquire(ctx, cacheInvalidateKey(userID, dt), refreshInterval)
+	acquired, err := s.cache.TryAcquire(ctx, cacheInvalidateKey(userID, dt, params), refreshInterval)
 	if err != nil {
 		return fmt.Errorf("secondclass: 刷新节流判定失败: %w", err)
 	}
@@ -218,7 +253,7 @@ func (s *Service) CacheInvalidate(ctx context.Context, userID string, dt DataTyp
 		s.audit(ctx, userID, "secondclass.invalidate", "too_soon", string(dt))
 		return ErrRefreshTooSoon
 	}
-	if err := s.cache.Delete(ctx, cacheDataKey(userID, dt)); err != nil {
+	if err := s.cache.Delete(ctx, cacheDataKey(userID, dt, params)); err != nil {
 		s.audit(ctx, userID, "secondclass.invalidate", "delete_failed", string(dt))
 		return fmt.Errorf("secondclass: 删除缓存失败: %w", err)
 	}

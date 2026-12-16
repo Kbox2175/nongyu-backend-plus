@@ -110,8 +110,8 @@ func TestPublicCacheKeyIgnoresUser(t *testing.T) {
 		t.Fatal("词表里应同时存在共享类与私有类")
 	}
 
-	a := cacheDataKey("user-A", sharedDT)
-	b := cacheDataKey("user-B", sharedDT)
+	a := cacheDataKey("user-A", sharedDT, nil)
+	b := cacheDataKey("user-B", sharedDT, nil)
 	if a != b {
 		t.Errorf("共享类 %q 的键应与人无关，实际 %q vs %q", sharedDT, a, b)
 	}
@@ -119,8 +119,8 @@ func TestPublicCacheKeyIgnoresUser(t *testing.T) {
 		t.Errorf("共享类键应以保留字 public: 开头，实际 %q", a)
 	}
 
-	pa := cacheDataKey("user-A", privateDT)
-	pb := cacheDataKey("user-B", privateDT)
+	pa := cacheDataKey("user-A", privateDT, nil)
+	pb := cacheDataKey("user-B", privateDT, nil)
 	if pa == pb {
 		t.Errorf("私有类 %q 的键必须按用户区分，实际都是 %q", privateDT, pa)
 	}
@@ -134,19 +134,19 @@ func TestPublicCacheKeyIgnoresUser(t *testing.T) {
 // （用户 ID 是农屿内部生成的，不会等于保留字 public，故不做同形碰撞模拟。）
 func TestPublicCacheKeyShape(t *testing.T) {
 	for _, dt := range KnownDataTypes() {
-		sharedKey := cacheDataKey("user-A", dt)
+		sharedKey := cacheDataKey("user-A", dt, nil)
 		if dt.IsShared() {
 			if !strings.HasPrefix(sharedKey, "public:") {
 				t.Errorf("共享类 %q 的键应以 public: 开头，实际 %q", dt, sharedKey)
 			}
-			if sharedKey != cacheDataKey("user-B", dt) {
+			if sharedKey != cacheDataKey("user-B", dt, nil) {
 				t.Errorf("共享类 %q 的键必须与人无关", dt)
 			}
 		} else {
 			if strings.HasPrefix(sharedKey, "public:") {
 				t.Errorf("私有类 %q 的键不应落在 public 命名空间，实际 %q", dt, sharedKey)
 			}
-			if sharedKey == cacheDataKey("user-B", dt) {
+			if sharedKey == cacheDataKey("user-B", dt, nil) {
 				t.Errorf("私有类 %q 的键必须按用户区分", dt)
 			}
 		}
@@ -168,7 +168,7 @@ func TestPublicInvalidateRejected(t *testing.T) {
 		t.Fatal("词表里应存在共享类")
 	}
 
-	if err := svc.CacheInvalidate(context.Background(), "u-1", sharedDT); err == nil {
+	if err := svc.CacheInvalidate(context.Background(), "u-1", sharedDT, nil); err == nil {
 		t.Fatalf("公共类 %q 的失效应被拒绝", sharedDT)
 	} else if err != ErrPublicCacheReadOnly {
 		t.Fatalf("应回 ErrPublicCacheReadOnly，实际 %v", err)

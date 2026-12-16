@@ -61,6 +61,7 @@
 | `cache_unavailable` | 缓存未配置（Redis 缺失） |
 | `rate_limited` | 触发限流 |
 | `invalid_payload` | 回传体超限或 schema 不合格 |
+| `invalid_params` | query 参数不在 recipe 的 `Params` 声明里，或缺少必填参数 |
 | `unknown_datatype` | dataType 不在受控词表 |
 | `internal_error` | 其他 |
 
@@ -366,6 +367,18 @@
 公共类：nongyu:cache:public:<dataType>      ← 全校共享一份
 私有类：nongyu:cache:<userID>:<dataType>    ← 按用户隔离
 ```
+
+**参数维度（2026-12-16 补充）**：同一 dataType 下，请求参数不同（`actId` / `page` /
+`actType` 等）返回的是**不同数据**，所以参数必须进键，否则 `actMemberList` 的甲活动
+名单会被乙活动命中：
+
+- **带参 dataType**：键尾追加参数摘要段（形如 `public:actMemberList:<sha256前16字节hex>`）。
+  摘要由「参数按名排序后的 `k=v&...`」算出——参数顺序不影响键；
+- **无参 dataType**：键形状不变（`public:<dt>` / `<userID>:<dt>`）；
+- **参数校验**：只认 recipe 的 `Params` 声明（未知参数 400 `invalid_params`；
+  `required` 缺失同样 400），参数值不直接拼进键（摘要化）。
+- GET / POST / DELETE 三条端点都从 query 取参数并参与键；`fallback` 是缓存子域开关，
+  不是 dataType 参数。失效节流标记（`<userID>:invalidate:<dt>`）同样带参数后缀。
 
 **分档由 `DataType.IsShared()` 决定**，判定依据是 `schema/*.json` 里是否可能出现「随当前登录者变化」的字段：
 

@@ -92,7 +92,7 @@ func (m *memCache) forceAge(t *testing.T, userID string, dt DataType, age time.D
 	t.Helper()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	key := cacheDataKey(userID, dt)
+	key := cacheDataKey(userID, dt, nil)
 	raw, ok := m.data[key]
 	if !ok {
 		t.Fatalf("缓存里没有 %q，无法调整年龄", key)

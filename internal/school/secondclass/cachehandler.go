@@ -90,6 +90,77 @@ func requireUserID(c *gin.Context) (string, bool) {
 	return userID, true
 }
 
+// cacheQueryParams 从 query 取该 dataType 的参数，并按 recipe 的 Params 白名单校验。
+//
+// 为什么必须按白名单：参数会进缓存键（cacheDataKey），绝不能让客户端随便塞一个
+// 查询参数就改变键的组成（规格 §6.8 的同一原则）。规则：
+//   - 只认 recipe.Params 里声明的名字，未知参数一律 400 invalid_params；
+//   - 值为空串视同缺省（`?page=` 与不传等价）；
+//   - required 的参数缺省一律 400 invalid_params。
+//
+// 注意：fallback 是缓存子域自己的开关，不属于 dataType 参数，由调用方单独读。
+func cacheQueryParams(c *gin.Context, dt DataType) (map[string]string, bool) {
+	recipe, ok := RecipeFor(dt)
+	if !ok {
+		// 缺配方是内部不一致（词表与配方表漂移），不是客户端错误。
+		c.JSON(http.StatusInternalServerError, errorResponse{
+			Code: "internal_error", Message: "内部错误",
+		})
+		return nil, false
+	}
+
+	allowed := make(map[string]RecipeParam, len(recipe.Params))
+	for _, p := range recipe.Params {
+		allowed[p.Name] = p
+	}
+
+	params := make(map[string]string, len(recipe.Params))
+	for name := range allowed {
+		if v := c.Query(name); v != "" {
+			params[name] = v
+		}
+	}
+
+	// 未知参数：query 里出现了不在白名单里的键。
+	for _, name := range queryParamNames(c) {
+		if name == "fallback" {
+			continue // 缓存子域自己的开关
+		}
+		if _, ok := allowed[name]; !ok {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code:    "invalid_params",
+				Message: "存在未声明的查询参数",
+			})
+			return nil, false
+		}
+	}
+
+	// 必填参数缺失：一律 400。
+	for _, p := range recipe.Params {
+		if p.Required && params[p.Name] == "" {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code:    "invalid_params",
+				Message: "缺少必填参数",
+			})
+			return nil, false
+		}
+	}
+	return params, true
+}
+
+// queryParamNames 返回本次请求全部 query 参数名（含值为空者）。
+func queryParamNames(c *gin.Context) []string {
+	if c.Request == nil || c.Request.URL == nil {
+		return nil
+	}
+	values := c.Request.URL.Query()
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	return names
+}
+
 // cacheGetHandler 处理命中直返 / 未命中下发配方。
 //
 // fallback=1 表示「客户端刚才直连二课失败了，请把旧数据给我」——只有这种调用会返回
@@ -106,7 +177,11 @@ func cacheGetHandler(svc *Service) gin.HandlerFunc {
 		}
 
 		fallback := c.Query("fallback") == "1"
-		snap, err := svc.CacheGet(c.Request.Context(), userID, dt, fallback)
+		params, ok := cacheQueryParams(c, dt)
+		if !ok {
+			return
+		}
+		snap, err := svc.CacheGet(c.Request.Context(), userID, dt, params, fallback)
 		if err != nil {
 			if errors.Is(err, ErrCacheMiss) {
 				miss, missErr := svc.cacheMiss(c.Request.Context(), userID, dt)
@@ -138,6 +213,10 @@ func cacheSubmitHandler(svc *Service) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		params, ok := cacheQueryParams(c, dt)
+		if !ok {
+			return
+		}
 
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSubmitBytes)
 		body, err := io.ReadAll(c.Request.Body)
@@ -151,7 +230,7 @@ func cacheSubmitHandler(svc *Service) gin.HandlerFunc {
 			return
 		}
 
-		snap, err := svc.CacheSubmit(c.Request.Context(), userID, dt, body)
+		snap, err := svc.CacheSubmit(c.Request.Context(), userID, dt, params, body)
 		if err != nil {
 			writeCacheError(c, err)
 			return
@@ -171,7 +250,11 @@ func cacheInvalidateHandler(svc *Service) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		if err := svc.CacheInvalidate(c.Request.Context(), userID, dt); err != nil {
+		params, ok := cacheQueryParams(c, dt)
+		if !ok {
+			return
+		}
+		if err := svc.CacheInvalidate(c.Request.Context(), userID, dt, params); err != nil {
 			writeCacheError(c, err)
 			return
 		}

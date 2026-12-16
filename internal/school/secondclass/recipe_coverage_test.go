@@ -83,6 +83,27 @@ func TestRecipeCoverage_EveryKnownDataTypeHasCompleteRecipe(t *testing.T) {
 	}
 }
 
+// requiredParamsQuery 为带必填参数的 dataType 拼出测试用 query（形如 `?actId=test`）。
+//
+// 参数是缓存键的一部分（cacheDataKey），缺失必填参数会被 400 invalid_params 拒掉；
+// 本测试只关心配方是否完整，给一个占位值即可。
+func requiredParamsQuery(dt DataType) string {
+	r, ok := RecipeFor(dt)
+	if !ok {
+		return ""
+	}
+	var parts []string
+	for _, p := range r.Params {
+		if p.Required {
+			parts = append(parts, p.Name+"=test")
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "?" + strings.Join(parts, "&")
+}
+
 // TestRecipeCoverage_BGroupCacheMissDeliversCompleteRecipe：B 组读通路的唯一入口是
 // cache_miss，必须对每个 B 组 dataType 下发非空 id/path 的完整配方，否则客户端
 // 不知道该请求哪个地址。走真实 HTTP handler（外部行为 seam），不直接查表。
@@ -93,7 +114,7 @@ func TestRecipeCoverage_BGroupCacheMissDeliversCompleteRecipe(t *testing.T) {
 		t.Fatalf("B 组应为 24 个 dataType，实际 %d", len(b))
 	}
 	for _, dt := range b {
-		res := doJSON(t, engine, http.MethodGet, cachePath+string(dt), "")
+		res := doJSON(t, engine, http.MethodGet, cachePath+string(dt)+requiredParamsQuery(dt), "")
 		if res.status != http.StatusOK {
 			t.Errorf("%q 未命中应回 200，实际 %d: %s", dt, res.status, res.raw)
 			continue

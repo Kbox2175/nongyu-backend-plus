@@ -157,7 +157,7 @@ func TestCache_BadSchemaReturnsInvalidPayloadAndKeepsOldData(t *testing.T) {
 		t.Fatalf("先写入好数据失败: %d %s", r.status, r.raw)
 	}
 	// 记下写入前的缓存字节，坏数据提交后必须逐字节不变。
-	key := cacheDataKey("u-1", DataTypeCreditRecordDetail)
+	key := cacheDataKey("u-1", DataTypeCreditRecordDetail, nil)
 	before, _ := cache.Get(context.Background(), key)
 
 	bad := doJSON(t, engine, http.MethodPost, cachePath+"creditRecordDetail",
