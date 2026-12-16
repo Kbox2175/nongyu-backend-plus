@@ -94,6 +94,11 @@ func (p *feedRecipeProvider) RecipeFor(ctx context.Context, dataType, userID str
 		return nil, "", 0, fmt.Errorf("feed: dataType %q 没有配方", dataType)
 	}
 
+	// 与 cache_miss 同口径：已托管 PU token 时把它注入配方 headers。
+	// 不注入的话客户端拿到的配方没有 x-access-token，按它取数必然失败，
+	// 刷新票据也就永远消费不掉。
+	recipe, _ = p.svc.InjectPUToken(ctx, userID, recipe)
+
 	// 票据：只给允许回灌的类型签。
 	token, ttl, err := p.svc.IssueIngestTicket(userID, dt)
 	if err != nil {
