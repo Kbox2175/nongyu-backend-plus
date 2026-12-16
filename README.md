@@ -99,22 +99,22 @@ nongyu-backend-plus/
 ```bash
 # 依赖
 go mod tidy
-
-# 启动
-#   端口由 .env 的 ADDR 决定；未配置时默认 :8080
-#   本仓库开发环境的 .env 里是 ADDR=:3000
-make run
-# 或
-go run ./cmd/server
 ```
 
-**推荐用脚本启动**（读 `.env` → 起进程 → 探测端点，Windows/macOS/Linux 都有）：
+**必须用官方脚本启动**（读 `.env` → 起进程 → 装配摘要 → 探测端点，Windows/macOS/Linux 都有）：
 
 ```bash
 scripts/dev-start.sh      # macOS / Linux
 scripts/dev-start.ps1     # Windows PowerShell
 scripts/dev-start.bat     # Windows cmd
 ```
+
+> **不要自己拼 `go run ./cmd/server` 或另写启动脚本**：`go run` 不读 `.env`，
+> 漏掉 `AUTH_KEY` 会让认证中间件不启用（日志「认证中间件未启用」），
+> 所有会话变 401、App 被打回登录页。端口也由 `.env` 的 `ADDR` 决定
+> （本仓库开发环境是 `ADDR=:3000`，脚本会读它）。
+> 改了 `internal/school/secondclass/schema/*.json` 后必须**重启**服务——
+> schema 是 `go:embed` 进二进制的，运行中的进程不会热加载。
 
 脚本会打印装配摘要与端点探测结果，并明确提示
 **401 只代表「需要登录」，不代表端点已实现**——要确认端点真的注册了，
