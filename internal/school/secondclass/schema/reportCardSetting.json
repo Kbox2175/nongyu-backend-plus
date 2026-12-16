@@ -10,11 +10,11 @@
     "payload": {
       "type": ["object", "null"],
       "properties": {
-        "totalScoreFlag": { "type": ["integer", "string"] },
-        "classTopFlag": { "type": ["integer", "string"] },
-        "majorTopFlag": { "type": ["integer", "string"] },
-        "gradeTopFlag": { "type": ["integer", "string"] },
-        "schoolTopFlag": { "type": ["integer", "string"] }
+        "totalScoreFlag": { "type": ["string", "null"] },
+        "classTopFlag": { "type": ["string", "null"] },
+        "majorTopFlag": { "type": ["string", "null"] },
+        "gradeTopFlag": { "type": ["string", "null"] },
+        "schoolTopFlag": { "type": ["string", "null"] }
       }
     }
   }

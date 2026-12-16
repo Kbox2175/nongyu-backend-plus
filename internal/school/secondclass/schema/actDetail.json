@@ -61,14 +61,12 @@
         "realPeriod": {
           "type": [
             "number",
-            "string",
             "null"
           ]
         },
         "id": {
           "type": [
             "integer",
-            "string",
             "null"
           ]
         },

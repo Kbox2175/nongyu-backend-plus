@@ -4,17 +4,20 @@ package secondclass
 //
 // ## 为什么要这份测试
 //
-// 2026-12-10 实测发现两个问题，都靠这份测试防止回退：
+// 2026-12-10 实测发现的问题，靠这份测试防止回退：
 //
 // 1. **主配方曾指向老接口 getActivityByName**，而老接口的 title 必填
 //    （空串 code:11）、数据止于 2024-10。客户端拿到那条配方就永远看不到
 //    2025/2026 的活动，而且还不明白为什么「不输关键字就报错」。
 //
-// 2. **schema 的 id 只允许 integer**，而老接口返回的是 string
-//    （"100000532"）。两处若不同步，客户端回传的 payload 会被 schema
-//    拒绝（invalid_payload），整条缓存链路静默失效。
+// 2. **schema 的字段类型必须与上游实际返回一致**。曾出现两个方向的事故：
+//    - actList 的 id 只允许 integer、而老接口返回 string → 回传被拒；
+//    - myActList 的 id 只允许 string、而上游返回数字 100378622 → 回传恒 400。
 //
-// 这两件事都不会在编译期报错，只会在线上以「缓存永远是空」的形式出现，
+//    现行口径是**一个字段只允许一种类型**（按当前主接口的实测值），
+//    不为了已废弃的老接口去放宽成双类型。
+//
+// 这些都不会在编译期报错，只会在线上以「缓存永远是空」的形式出现，
 // 所以必须用测试钉住。
 
 import (
@@ -133,34 +136,46 @@ func TestLegacyRecipeNotInWriteRecipes(t *testing.T) {
 	}
 }
 
-// TestActListSchemaAcceptsBothIDTypes 验证 schema 接受 id 的两种类型。
+// TestActListSchemaIDIsInteger 验证 actList / actDetail 的 id 只接受 integer
+// （主配方接口 getUserSchoolActList / getActDetail 实测返回数字 id）。
 //
-// 两个接口的 id 类型不一致（实测）：
-//   - 老 getActivityByName：string "100000532"
-//   - 新 getUserSchoolActList：integer 100388982
-//
-// 若 schema 只允许 integer，客户端用老配方取到 string 后回传会被
-// 校验拒绝（invalid_payload），缓存链路静默失效。
-func TestActListSchemaAcceptsBothIDTypes(t *testing.T) {
+// 老接口 getActivityByName 返回字符串 id，但它已废弃（只是保留可取），
+// 不再为它放宽 schema：一个字段只允许一种类型。
+func TestActListSchemaIDIsInteger(t *testing.T) {
 	v, err := NewSchemaValidator()
 	if err != nil {
 		t.Fatalf("schema 校验器应能启动: %v", err)
 	}
 
-	cases := []struct {
-		name string
-		id   string
-	}{
-		{"新接口的整数 id", `100388982`},
-		{"老接口的字符串 id", `"100000532"`},
-		{"null", `null`},
-	}
-
-	for _, c := range cases {
-		body := `{"schemaVersion":1,"payload":[{"id":` + c.id + `,"title":"测试活动"}]}`
+	// 整数与 null 应通过。
+	for _, id := range []string{`100388982`, `null`} {
+		body := `{"schemaVersion":1,"payload":[{"id":` + id + `,"title":"测试活动"}]}`
 		if err := v.Validate(DataTypeActList, []byte(body)); err != nil {
-			t.Fatalf("%s 应通过 actList 校验，实际被拒: %v", c.name, err)
+			t.Fatalf("actList id=%s 应通过校验，实际被拒: %v", id, err)
 		}
+	}
+	// 字符串 id 应被拒（老接口已废弃，不再兼容）。
+	body := `{"schemaVersion":1,"payload":[{"id":"100000532","title":"测试活动"}]}`
+	if err := v.Validate(DataTypeActList, []byte(body)); err == nil {
+		t.Fatal("actList 字符串 id 应被拒（只允许 integer），实际通过")
+	}
+}
+
+// TestActDetailSchemaIDIsInteger 验证 actDetail 的 id 只接受 integer。
+func TestActDetailSchemaIDIsInteger(t *testing.T) {
+	v, err := NewSchemaValidator()
+	if err != nil {
+		t.Fatalf("schema 校验器应能启动: %v", err)
+	}
+	for _, id := range []string{`100388982`, `null`} {
+		body := `{"schemaVersion":1,"payload":{"id":` + id + `,"title":"测试"}}`
+		if err := v.Validate(DataTypeActDetail, []byte(body)); err != nil {
+			t.Fatalf("actDetail id=%s 应通过校验，实际: %v", id, err)
+		}
+	}
+	body := `{"schemaVersion":1,"payload":{"id":"100000532","title":"测试"}}`
+	if err := v.Validate(DataTypeActDetail, []byte(body)); err == nil {
+		t.Fatal("actDetail 字符串 id 应被拒（只允许 integer），实际通过")
 	}
 }
 
@@ -174,52 +189,59 @@ func TestActListSchemaHasScopeFields(t *testing.T) {
 		t.Fatalf("schema 校验器应能启动: %v", err)
 	}
 
+	// 列表接口实测 realPeriod 是字符串（"0.0"）。
 	body := `{"schemaVersion":1,"payload":[{
 		"id":100388982,
 		"title":"测试",
 		"allowCollegeNames":["园艺学院"],
 		"allowClassNames":["2026","2025"],
-		"realPeriod":0.5
+		"realPeriod":"0.5"
 	}]}`
 	if err := v.Validate(DataTypeActList, []byte(body)); err != nil {
 		t.Fatalf("含范围字段的 payload 应通过校验，实际: %v", err)
 	}
 }
 
-// TestActDetailSchemaAcceptsBothIDTypes 验证 actDetail 同样容忍 id 两类型。
-func TestActDetailSchemaAcceptsBothIDTypes(t *testing.T) {
+// TestActDetailSchemaRealPeriodIsNumber 验证 actDetail 的 realPeriod 只接受数字
+// （详情接口实测返回数字 0.0），字符串应被拒。
+func TestActDetailSchemaRealPeriodIsNumber(t *testing.T) {
 	v, err := NewSchemaValidator()
 	if err != nil {
 		t.Fatalf("schema 校验器应能启动: %v", err)
 	}
-	for _, id := range []string{`100388982`, `"100000532"`, `null`} {
-		body := `{"schemaVersion":1,"payload":{"id":` + id + `,"title":"测试"}}`
-		if err := v.Validate(DataTypeActDetail, []byte(body)); err != nil {
-			t.Fatalf("id=%s 应通过 actDetail 校验，实际: %v", id, err)
-		}
+	okBody := `{"schemaVersion":1,"payload":{"id":100388982,"realPeriod":0.5}}`
+	if err := v.Validate(DataTypeActDetail, []byte(okBody)); err != nil {
+		t.Fatalf("actDetail realPeriod 数字应通过，实际: %v", err)
+	}
+	badBody := `{"schemaVersion":1,"payload":{"id":100388982,"realPeriod":"0.5"}}`
+	if err := v.Validate(DataTypeActDetail, []byte(badBody)); err == nil {
+		t.Fatal("actDetail realPeriod 字符串应被拒（只允许 number），实际通过")
 	}
 }
 
-// TestMyActListSchemaAcceptsNumericID 验证 myActList / myCollectList 的 id 也容忍
-// 整数与字符串两种类型。
+// TestMyActListSchemaIDIsInteger 验证 myActList / myCollectList 的 id 只接受 integer。
 //
 // 事故：上游 getActForUserMyList 返回的 id 是数字（如 100378622），而这两个 schema
 // 只写了 ["string","null"]。后果是 GET 能正常显示（按配方取数即可），但客户端回传
 // POST /school/secondclass/cache/myActList?page=1 永远 400 invalid_payload，缓存
 // 写不进去，每次都得重新抓上游。
 //
-// 两个接口返回同一个 MyEventVO，id 类型同源，故一起钉住。
-func TestMyActListSchemaAcceptsNumericID(t *testing.T) {
+// 两个接口返回同一个 MyEventVO，id 类型同源，故一起钉住为 integer。
+func TestMyActListSchemaIDIsInteger(t *testing.T) {
 	v, err := NewSchemaValidator()
 	if err != nil {
 		t.Fatalf("schema 校验器应能启动: %v", err)
 	}
 	for _, dt := range []DataType{DataTypeMyActList, DataTypeMyCollectList} {
-		for _, id := range []string{`100378622`, `"100378622"`, `null`} {
+		for _, id := range []string{`100378622`, `null`} {
 			body := `{"schemaVersion":1,"payload":[{"id":` + id + `,"title":"测试活动"}]}`
 			if err := v.Validate(dt, []byte(body)); err != nil {
 				t.Fatalf("%q 的 id=%s 应通过校验，实际被拒: %v", dt, id, err)
 			}
+		}
+		badBody := `{"schemaVersion":1,"payload":[{"id":"100378622","title":"测试活动"}]}`
+		if err := v.Validate(dt, []byte(badBody)); err == nil {
+			t.Errorf("%q 字符串 id 应被拒（只允许 integer），实际通过", dt)
 		}
 	}
 }
