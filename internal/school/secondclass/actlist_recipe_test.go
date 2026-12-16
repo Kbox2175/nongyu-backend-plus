@@ -199,3 +199,27 @@ func TestActDetailSchemaAcceptsBothIDTypes(t *testing.T) {
 		}
 	}
 }
+
+// TestMyActListSchemaAcceptsNumericID 验证 myActList / myCollectList 的 id 也容忍
+// 整数与字符串两种类型。
+//
+// 事故：上游 getActForUserMyList 返回的 id 是数字（如 100378622），而这两个 schema
+// 只写了 ["string","null"]。后果是 GET 能正常显示（按配方取数即可），但客户端回传
+// POST /school/secondclass/cache/myActList?page=1 永远 400 invalid_payload，缓存
+// 写不进去，每次都得重新抓上游。
+//
+// 两个接口返回同一个 MyEventVO，id 类型同源，故一起钉住。
+func TestMyActListSchemaAcceptsNumericID(t *testing.T) {
+	v, err := NewSchemaValidator()
+	if err != nil {
+		t.Fatalf("schema 校验器应能启动: %v", err)
+	}
+	for _, dt := range []DataType{DataTypeMyActList, DataTypeMyCollectList} {
+		for _, id := range []string{`100378622`, `"100378622"`, `null`} {
+			body := `{"schemaVersion":1,"payload":[{"id":` + id + `,"title":"测试活动"}]}`
+			if err := v.Validate(dt, []byte(body)); err != nil {
+				t.Fatalf("%q 的 id=%s 应通过校验，实际被拒: %v", dt, id, err)
+			}
+		}
+	}
+}
