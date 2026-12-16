@@ -74,22 +74,23 @@ func (r *FeedPGRepo) Upsert(ctx context.Context, it *feed.Item) error {
 	const q = `
 INSERT INTO feed_items (
     source_type, source_id, title, summary, cover_url,
-    feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+    feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
     created_at, updated_at,
     first_submitted_by, first_submitted_via,
     click_count, like_count, favorite_count, reply_count, hot_score
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14,$15,$16,$17,$18,$19)
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14,$15,$16,$17,$18,$19,$20)
 ON CONFLICT (source_type, source_id) DO UPDATE SET
-    title         = EXCLUDED.title,
-    summary       = EXCLUDED.summary,
-    cover_url     = EXCLUDED.cover_url,
-    feed_at       = EXCLUDED.feed_at,
-    pinned        = EXCLUDED.pinned,
-    expires_at    = EXCLUDED.expires_at,
-    signup_end_at = EXCLUDED.signup_end_at,
-    search_text   = EXCLUDED.search_text,
-    payload       = EXCLUDED.payload,
-    updated_at    = $12
+    title           = EXCLUDED.title,
+    summary         = EXCLUDED.summary,
+    cover_url       = EXCLUDED.cover_url,
+    feed_at         = EXCLUDED.feed_at,
+    pinned          = EXCLUDED.pinned,
+    expires_at      = EXCLUDED.expires_at,
+    signup_start_at = EXCLUDED.signup_start_at,
+    signup_end_at   = EXCLUDED.signup_end_at,
+    search_text     = EXCLUDED.search_text,
+    payload         = EXCLUDED.payload,
+    updated_at      = $13
     -- created_at 刻意不在 SET 列表里：它是「首次进入流」的锚点，
     -- 被同步刷新会让「这条内容什么时候上的流」永久失真。
     --
@@ -124,7 +125,7 @@ RETURNING id, hot_score`
 	}
 	err := r.pool.QueryRow(ctx, q,
 		string(it.SourceType), it.SourceID, it.Title, it.Summary, it.CoverURL,
-		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupEndAt, it.SearchText, payload,
+		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupStartAt, it.SignupEndAt, it.SearchText, payload,
 		now, submitter, via,
 		it.ClickCount, it.LikeCount, it.FavoriteCount, it.ReplyCount, hotScore,
 	).Scan(&it.ID, &it.HotScore)
@@ -191,11 +192,11 @@ func (r *FeedPGRepo) InsertOnly(ctx context.Context, it *feed.Item) (bool, int, 
 WITH ins AS (
     INSERT INTO feed_items (
         source_type, source_id, title, summary, cover_url,
-        feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+        feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
         created_at, updated_at,
         first_submitted_by, first_submitted_via, review_status,
         click_count, like_count, favorite_count, reply_count, hot_score
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14,$15,$16,$17,$18,$19,$20,$21)
     ON CONFLICT (source_type, source_id) DO NOTHING
     RETURNING id, conflict_count, hot_score, true AS was_inserted
 ), upd AS (
@@ -204,7 +205,7 @@ WITH ins AS (
         -- 只碰 conflict_count 与 updated_at，**内容字段一个都不改**。
         -- 这是「不允许覆盖」的落点：即使有人重复提交不同内容，
         -- 库里那条的标题/时间/正文/联系方式都保持第一次的样子。
-        updated_at = $12
+        updated_at = $13
     WHERE source_type = $1 AND source_id = $2
       AND NOT EXISTS (SELECT 1 FROM ins)
     RETURNING id, conflict_count, hot_score, false AS was_inserted
@@ -221,7 +222,7 @@ SELECT id, conflict_count, hot_score, was_inserted FROM upd`
 	)
 	err := r.pool.QueryRow(ctx, q,
 		string(it.SourceType), it.SourceID, it.Title, it.Summary, it.CoverURL,
-		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupEndAt, it.SearchText, payload,
+		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupStartAt, it.SignupEndAt, it.SearchText, payload,
 		now, submitter, via, review,
 		it.ClickCount, it.LikeCount, it.FavoriteCount, it.ReplyCount, hotScore,
 	).Scan(&id, &confN, &storedScore, &wasInserted)
@@ -240,19 +241,19 @@ SELECT id, conflict_count, hot_score, was_inserted FROM upd`
 // 分层规则（与 Go 侧同步维护，改动时两处一起改）：
 //
 //	0 置顶
-//	1 二课帖且报名将在 20 分钟内截止  ←「最活跃」
+//	1 二课帖且报名将在 20 分钟内开始  ←「最活跃」
 //	2 常规
-//	3 二课帖已截止（24 小时内）
+//	3 二课帖报名已开始（24 小时内）
 //
 // 为什么用 CASE 而不是把一个连续分数写进 ORDER BY：
 // 分数随时间变化会让游标失效（翻页时前面的行重新排上来，用户看到重复条目）。
 // 离散层在两次请求之间稳定。
 const layerExpr = `CASE
         WHEN pinned THEN 0
-        WHEN source_type = 'secondclass_post' AND signup_end_at IS NOT NULL
-             AND signup_end_at > $NOW AND signup_end_at <= $NOW + interval '20 minutes' THEN 1
-        WHEN source_type = 'secondclass_post' AND signup_end_at IS NOT NULL
-             AND signup_end_at <= $NOW THEN 3
+        WHEN source_type = 'secondclass_post' AND signup_start_at IS NOT NULL
+             AND signup_start_at > $NOW AND signup_start_at <= $NOW + interval '20 minutes' THEN 1
+        WHEN source_type = 'secondclass_post' AND signup_start_at IS NOT NULL
+             AND signup_start_at <= $NOW THEN 3
         ELSE 2
     END`
 
@@ -304,8 +305,8 @@ func (r *FeedPGRepo) List(ctx context.Context, q feed.Query, after feed.Cursor, 
 	if !hasKeyword {
 		conds = append(conds, fmt.Sprintf(`NOT (
             source_type = 'secondclass_post'
-            AND signup_end_at IS NOT NULL
-            AND signup_end_at < $%d - interval '24 hours'
+            AND signup_start_at IS NOT NULL
+            AND signup_start_at < $%d - interval '24 hours'
         )`, nowIdx))
 	}
 
@@ -373,7 +374,7 @@ func (r *FeedPGRepo) List(ctx context.Context, q feed.Query, after feed.Cursor, 
 	query := fmt.Sprintf(`
 WITH base AS (
     SELECT id, source_type, source_id, title, summary, cover_url,
-           feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+           feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
            click_count, like_count, favorite_count, reply_count, hot_score,
            (source_type = 'ad') AS sponsored
     FROM feed_items
@@ -382,7 +383,7 @@ WITH base AS (
     SELECT *, (%s) AS layer FROM base
 )
 SELECT id, source_type, source_id, title, summary, cover_url,
-       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
        click_count, like_count, favorite_count, reply_count, hot_score, sponsored
 FROM ranked
 WHERE %s
@@ -401,7 +402,7 @@ LIMIT $%d`, strings.Join(conds, " AND "), layerSQL, outerWhere, limitIdx)
 		var st string
 		if err := rows.Scan(
 			&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
-			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupStartAt, &it.SignupEndAt,
 			&it.SearchText, &it.Payload,
 			&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 			&it.Sponsored,
@@ -442,8 +443,8 @@ func (r *FeedPGRepo) ListHot(ctx context.Context, q feed.Query, after feed.HotCu
 		conds = append(conds, fmt.Sprintf("(expires_at IS NULL OR expires_at > $%d)", nowIdx))
 		conds = append(conds, fmt.Sprintf(`NOT (
             source_type = 'secondclass_post'
-            AND signup_end_at IS NOT NULL
-            AND signup_end_at < $%d - interval '24 hours'
+            AND signup_start_at IS NOT NULL
+            AND signup_start_at < $%d - interval '24 hours'
         )`, nowIdx))
 	}
 	if q.Source != "" {
@@ -501,7 +502,7 @@ func (r *FeedPGRepo) ListHot(ctx context.Context, q feed.Query, after feed.HotCu
 	query := fmt.Sprintf(`
 WITH base AS (
     SELECT id, source_type, source_id, title, summary, cover_url,
-           feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+           feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
            click_count, like_count, favorite_count, reply_count, hot_score,
            (source_type = 'ad') AS sponsored
     FROM feed_items
@@ -512,7 +513,7 @@ WITH base AS (
     SELECT *, CASE WHEN layer = 2 THEN hot_score ELSE 0::double precision END AS sort_score FROM ranked
 )
 SELECT id, source_type, source_id, title, summary, cover_url,
-       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
        click_count, like_count, favorite_count, reply_count, hot_score, sponsored
 FROM scored
 WHERE %s
@@ -531,7 +532,7 @@ LIMIT $%d`, strings.Join(conds, " AND "), layerSQL, outerWhere, limitIdx)
 		var st string
 		if err := rows.Scan(
 			&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
-			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupStartAt, &it.SignupEndAt,
 			&it.SearchText, &it.Payload,
 			&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 			&it.Sponsored,
@@ -556,7 +557,7 @@ LIMIT $%d`, strings.Join(conds, " AND "), layerSQL, outerWhere, limitIdx)
 func (r *FeedPGRepo) FindByID(ctx context.Context, id int64) (*feed.Item, error) {
 	const q = `
 SELECT id, source_type, source_id, title, summary, cover_url,
-       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
        click_count, like_count, favorite_count, reply_count, hot_score,
        (source_type = 'ad') AS sponsored,
        deleted_at
@@ -567,7 +568,7 @@ FROM feed_items WHERE id = $1`
 	var deletedAt *time.Time
 	err := r.pool.QueryRow(ctx, q, id).Scan(
 		&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
-		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupStartAt, &it.SignupEndAt,
 		&it.SearchText, &it.Payload,
 		&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 		&it.Sponsored,
@@ -592,7 +593,7 @@ FROM feed_items WHERE id = $1`
 func (r *FeedPGRepo) FindBySource(ctx context.Context, st feed.SourceType, sourceID int64) (*feed.Item, error) {
 	const q = `
 SELECT id, source_type, source_id, title, summary, cover_url,
-       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
        click_count, like_count, favorite_count, reply_count, hot_score,
        (source_type = 'ad') AS sponsored
 FROM feed_items WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL`
@@ -601,7 +602,7 @@ FROM feed_items WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL
 	var src string
 	err := r.pool.QueryRow(ctx, q, string(st), sourceID).Scan(
 		&it.ID, &src, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
-		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupStartAt, &it.SignupEndAt,
 		&it.SearchText, &it.Payload,
 		&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 		&it.Sponsored,
@@ -692,7 +693,7 @@ SET click_count = click_count + 1,
     updated_at  = $2
 WHERE id = $1 AND deleted_at IS NULL
 RETURNING id, source_type, source_id, title, summary, cover_url,
-          feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+          feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
           click_count, like_count, favorite_count, reply_count, hot_score,
           (source_type = 'ad') AS sponsored`
 
@@ -700,7 +701,7 @@ RETURNING id, source_type, source_id, title, summary, cover_url,
 	var st string
 	err := r.pool.QueryRow(ctx, q, id, now).Scan(
 		&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
-		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupStartAt, &it.SignupEndAt,
 		&it.SearchText, &it.Payload,
 		&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 		&it.Sponsored,

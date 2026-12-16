@@ -194,12 +194,19 @@ func (s *Service) submitOneActivity(ctx context.Context, userID int64, via strin
 		return skip(fmt.Sprintf("id=%s 缺少 title", idStr))
 	}
 
-	// 时间：用统一的 ParseActTime。解析失败不跳过——活动仍值得进流，
-	// 只是不参与「临期加速 / 过期隐藏」的判定。
+	// 优先以报名开始时间作为排序基准；缺失时退回活动开始时间。
+	var signupStart *time.Time
+	if ts, ok := ParseActTime(a.SignupStartTime); ok {
+		signupStart = &ts
+	}
 	startAt, startOK := ParseActTime(a.StartTime)
-	if !startOK {
-		// feed_at 需要时间；没有开始时间就无法排序，只能跳过。
-		return skip(fmt.Sprintf("id=%s 的 startTime 无法解析：%q", idStr, a.StartTime))
+	if signupStart == nil && !startOK {
+		// feed_at 需要时间；报名开始与活动开始都无法解析时只能跳过。
+		return skip(fmt.Sprintf("id=%s 的 signupStartTime/startTime 均无法解析", idStr))
+	}
+	baseAt := startAt
+	if signupStart != nil {
+		baseAt = *signupStart
 	}
 
 	var signupEnd *time.Time
@@ -303,17 +310,18 @@ func (s *Service) submitOneActivity(ctx context.Context, userID int64, via strin
 	searchBody := maskContacts(a.Description, contact)
 
 	it, err := BuildItem(SourceInput{
-		SourceType:  SourceSecondclassPost,
-		SourceID:    sid,
-		Title:       title,
-		Summary:     summary,
-		CoverURL:    strings.TrimSpace(a.CoverURL),
-		PublishedAt: startAt,
-		StartAt:     startAt,
-		ExpiresAt:   expiresAt,
-		BodyText:    searchBody,
-		SignupEndAt: signupEnd,
-		Extra:       extra,
+		SourceType:    SourceSecondclassPost,
+		SourceID:      sid,
+		Title:         title,
+		Summary:       summary,
+		CoverURL:      strings.TrimSpace(a.CoverURL),
+		PublishedAt:   baseAt,
+		StartAt:       startAt,
+		ExpiresAt:     expiresAt,
+		BodyText:      searchBody,
+		SignupStartAt: signupStart,
+		SignupEndAt:   signupEnd,
+		Extra:         extra,
 	})
 	if err != nil {
 		// BuildItem 的校验失败也算脏数据，跳过而不是整批失败。

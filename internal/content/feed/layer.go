@@ -74,13 +74,13 @@ func LayerOf(it *Item, now time.Time) Layer {
 	if it.Pinned {
 		return LayerPinned
 	}
-	if it.SourceType != SourceSecondclassPost || it.SignupEndAt == nil {
-		// 没有报名截止时间的二课帖按常规处理：
+	if it.SourceType != SourceSecondclassPost || it.SignupStartAt == nil {
+		// 没有报名开始时间的二课帖按常规处理：
 		// 可能是数据缺失，不该因此被判成「已过期」而隐藏。
 		return LayerNormal
 	}
 
-	left := it.SignupEndAt.Sub(now)
+	left := it.SignupStartAt.Sub(now)
 	switch {
 	case left > 0 && left <= hotWindow:
 		return LayerHot
@@ -89,7 +89,7 @@ func LayerOf(it *Item, now time.Time) Layer {
 	case -left <= coldKeep:
 		return LayerCold
 	default:
-		// 已截止超过 24 小时：调用方应据此决定是否展示（无搜索时不展示）。
+		// 报名开始超过 24 小时：调用方应据此决定是否展示（无搜索时不展示）。
 		// 这里仍返回 LayerCold，由 ShouldShow 决定是否过滤。
 		return LayerCold
 	}
@@ -111,11 +111,11 @@ func ShouldShow(it *Item, now time.Time, hasKeyword bool) bool {
 		// 检索模式：什么都给（delete 与过期由 repo 层另判）
 		return true
 	}
-	// 推荐模式：已截止超过 24 小时的二课帖不展示
-	if it.SourceType != SourceSecondclassPost || it.SignupEndAt == nil {
+	// 推荐模式：报名开始超过 24 小时的二课帖不展示
+	if it.SourceType != SourceSecondclassPost || it.SignupStartAt == nil {
 		return true
 	}
-	return it.SignupEndAt.Add(coldKeep).After(now)
+	return it.SignupStartAt.Add(coldKeep).After(now)
 }
 
 // 上游时间格式（2026-12-10 用真实账号实测确认，不是推测）
@@ -180,10 +180,10 @@ func ParseActTime(raw string) (time.Time, bool) {
 //
 // 保留它与 LayerOf 并存是刻意的：展示层需要连续值，排序层需要离散值。
 func DecayWeight(it *Item, now time.Time) float64 {
-	if it == nil || it.SignupEndAt == nil || it.SourceType != SourceSecondclassPost {
+	if it == nil || it.SignupStartAt == nil || it.SourceType != SourceSecondclassPost {
 		return 1.0
 	}
-	left := it.SignupEndAt.Sub(now)
+	left := it.SignupStartAt.Sub(now)
 	switch {
 	case left <= 0:
 		// 已截止：24 小时内从 0.3 线性降到 0.01

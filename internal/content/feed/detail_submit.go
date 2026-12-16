@@ -58,10 +58,10 @@ type ActivityDetailInput struct {
 	// Description 是活动正文。列表接口恒为空，详情才有。
 	Description string `json:"description"`
 
+	// SignupStartTime 是报名开始时刻，原样传上游字符串（可用于补全/纠正排序时间）。
+	SignupStartTime string `json:"signupStartTime"`
+
 	// SignupEndTime 是报名截止时刻，原样传上游字符串。
-	//
-	// 这是分层排序的关键字段：列表接口恒为空，
-	// 所以补详情前所有二课帖都落在 layer 2（常规）。
 	SignupEndTime string `json:"signupEndTime"`
 
 	// RealPeriod 是学时分值。
@@ -107,6 +107,10 @@ func (s *Service) SubmitActivityDetail(ctx context.Context, in ActivityDetailInp
 
 	// ② 解析详情字段。解析失败就跳过该项，不报错——
 	// 详情补全是增强，某项解析不了不该让整次补全失败。
+	var signupStart *time.Time
+	if ts, ok := ParseActTime(in.SignupStartTime); ok {
+		signupStart = &ts
+	}
 	var signupEnd *time.Time
 	if ts, ok := ParseActTime(in.SignupEndTime); ok {
 		signupEnd = &ts
@@ -116,7 +120,7 @@ func (s *Service) SubmitActivityDetail(ctx context.Context, in ActivityDetailInp
 	//
 	// 这是本函数最要紧的一步：直接 Upsert 会整体覆盖 payload，
 	// 把 addr / scope / typeName 等列表字段全抹掉。
-	merged, err := mergeDetailIntoPayload(existing.Payload, in, signupEnd)
+	merged, err := mergeDetailIntoPayload(existing.Payload, in, signupStart, signupEnd)
 	if err != nil {
 		return err
 	}
@@ -143,17 +147,23 @@ func (s *Service) SubmitActivityDetail(ctx context.Context, in ActivityDetailInp
 	}
 
 	it := &Item{
-		SourceType:  SourceSecondclassPost,
-		SourceID:    sid,
-		Title:       existing.Title,
-		Summary:     summary,
-		CoverURL:    existing.CoverURL,
-		FeedAt:      existing.FeedAt,
-		Pinned:      existing.Pinned,
-		ExpiresAt:   existing.ExpiresAt,
-		SignupEndAt: existing.SignupEndAt,
-		SearchText:  searchText,
-		Payload:     merged,
+		SourceType:    SourceSecondclassPost,
+		SourceID:      sid,
+		Title:         existing.Title,
+		Summary:       summary,
+		CoverURL:      existing.CoverURL,
+		FeedAt:        existing.FeedAt,
+		Pinned:        existing.Pinned,
+		ExpiresAt:     existing.ExpiresAt,
+		SignupStartAt: existing.SignupStartAt,
+		SignupEndAt:   existing.SignupEndAt,
+		SearchText:    searchText,
+		Payload:       merged,
+	}
+	// 报名开始：详情给了就更新 SignupStartAt 与 FeedAt，没给保留原值。
+	if signupStart != nil {
+		it.SignupStartAt = signupStart
+		it.FeedAt = *signupStart
 	}
 	// 报名截止：详情给了就用详情的，没给保留原值。
 	if signupEnd != nil {
@@ -170,7 +180,7 @@ func (s *Service) SubmitActivityDetail(ctx context.Context, in ActivityDetailInp
 //
 // 语义：**只加/改详情相关的键**，其余键原样保留。
 // 这样列表写入的 addr / scope / typeName / tagNames 不会被抹掉。
-func mergeDetailIntoPayload(existing []byte, in ActivityDetailInput, signupEnd *time.Time) ([]byte, error) {
+func mergeDetailIntoPayload(existing []byte, in ActivityDetailInput, signupStart, signupEnd *time.Time) ([]byte, error) {
 	merged := map[string]any{}
 	if len(existing) > 0 {
 		if err := json.Unmarshal(existing, &merged); err != nil {
@@ -186,6 +196,9 @@ func mergeDetailIntoPayload(existing []byte, in ActivityDetailInput, signupEnd *
 	}
 	if v := strings.TrimSpace(in.StatusName); v != "" {
 		merged["statusName"] = v
+	}
+	if signupStart != nil {
+		merged["signupStartTime"] = signupStart.UTC().Format(time.RFC3339)
 	}
 	if signupEnd != nil {
 		merged["signupEndTime"] = signupEnd.UTC().Format(time.RFC3339)

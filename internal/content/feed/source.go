@@ -56,11 +56,10 @@ type SourceInput struct {
 	// Extra 是源特有字段，会原样进 payload。
 	Extra map[string]any
 
-	// SignupEndAt 仅二课帖使用：报名截止时刻。
-	//
-	// 用它判「最活跃」（截止前 20 分钟）与「已截止过久则不展示」。
-	// 由调用方从上游的 signupEndTime 字符串解析后填入；
-	// 解析失败时留零值——此时该条按常规处理，不隐藏也不加速。
+	// SignupStartAt 仅二课帖使用：报名开始时刻（排序时间 feed_at 与分层均以此为准）。
+	SignupStartAt *time.Time
+
+	// SignupEndAt 仅二课帖使用：报名截止时刻（兼容保留）。
 	SignupEndAt *time.Time
 }
 
@@ -90,10 +89,17 @@ func BuildItem(in SourceInput) (*Item, error) {
 	}
 
 	feedAt := in.PublishedAt
-	if in.SourceType == SourceActivity {
-		// 活动用开始时间。没给开始时间时退回发布时间，而不是报错——
-		// 活动可能还没排期，但内容本身值得进流。
+	switch in.SourceType {
+	case SourceActivity:
+		// 活动用开始时间。没给开始时间时退回发布时间。
 		if !in.StartAt.IsZero() {
+			feedAt = in.StartAt
+		}
+	case SourceSecondclassPost:
+		// 二课活动优先用报名开始时间；未给时退回活动开始时间/发布时间。
+		if in.SignupStartAt != nil && !in.SignupStartAt.IsZero() {
+			feedAt = *in.SignupStartAt
+		} else if !in.StartAt.IsZero() {
 			feedAt = in.StartAt
 		}
 	}
@@ -104,22 +110,27 @@ func BuildItem(in SourceInput) (*Item, error) {
 		in.Title, in.Summary, in.BodyText,
 	}, " "))
 
-	// 二课帖的报名截止时间要进 payload 一份（客户端展示用），
-	// 同时提升到 SignupEndAt 列（判层与过滤用，见 migrations/0021）。
+	// 二课帖的报名开始/截止时间进 payload 一份（客户端展示用），
+	// 同时提升到 SignupStartAt / SignupEndAt 列（判层与过滤用）。
 	extra := in.Extra
-	if in.SignupEndAt != nil {
+	if in.SignupStartAt != nil || in.SignupEndAt != nil {
 		if extra == nil {
 			extra = map[string]any{}
 		} else {
 			// 复制一份再改：Extra 可能由调用方复用，
 			// 直接改原 map 会让调用方看到被我们塞进去的字段。
-			cp := make(map[string]any, len(extra)+1)
+			cp := make(map[string]any, len(extra)+2)
 			for k, v := range extra {
 				cp[k] = v
 			}
 			extra = cp
 		}
-		extra["signupEndTime"] = in.SignupEndAt.UTC().Format(time.RFC3339)
+		if in.SignupStartAt != nil {
+			extra["signupStartTime"] = in.SignupStartAt.UTC().Format(time.RFC3339)
+		}
+		if in.SignupEndAt != nil {
+			extra["signupEndTime"] = in.SignupEndAt.UTC().Format(time.RFC3339)
+		}
 	}
 
 	payload := []byte("{}")
@@ -132,17 +143,18 @@ func BuildItem(in SourceInput) (*Item, error) {
 	}
 
 	it := &Item{
-		SourceType:  in.SourceType,
-		SourceID:    in.SourceID,
-		Title:       in.Title,
-		Summary:     in.Summary,
-		CoverURL:    in.CoverURL,
-		FeedAt:      feedAt,
-		Pinned:      in.Pinned,
-		ExpiresAt:   in.ExpiresAt,
-		SignupEndAt: in.SignupEndAt,
-		SearchText:  TruncateRunes(searchText, 4000),
-		Payload:     payload,
+		SourceType:    in.SourceType,
+		SourceID:      in.SourceID,
+		Title:         in.Title,
+		Summary:       in.Summary,
+		CoverURL:      in.CoverURL,
+		FeedAt:        feedAt,
+		Pinned:        in.Pinned,
+		ExpiresAt:     in.ExpiresAt,
+		SignupStartAt: in.SignupStartAt,
+		SignupEndAt:   in.SignupEndAt,
+		SearchText:    TruncateRunes(searchText, 4000),
+		Payload:       payload,
 	}
 	if err := it.Validate(); err != nil {
 		return nil, err

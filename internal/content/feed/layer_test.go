@@ -100,9 +100,9 @@ func TestLayerOfPinnedBeatsEverything(t *testing.T) {
 	// 一个置顶、且报名早已截止的活动，仍然应该在最前
 	past := now.Add(-100 * time.Hour)
 	it := &Item{
-		SourceType:  SourceSecondclassPost,
-		Pinned:      true,
-		SignupEndAt: &past,
+		SourceType:    SourceSecondclassPost,
+		Pinned:        true,
+		SignupStartAt: &past,
 	}
 	if got := LayerOf(it, now); got != LayerPinned {
 		t.Fatalf("置顶应为 LayerPinned，实际 %v", got)
@@ -115,19 +115,19 @@ func TestLayerOfHotWindow(t *testing.T) {
 
 	// 10 分钟后截止 → 活跃
 	in10 := now.Add(10 * time.Minute)
-	if got := LayerOf(&Item{SourceType: SourceSecondclassPost, SignupEndAt: &in10}, now); got != LayerHot {
+	if got := LayerOf(&Item{SourceType: SourceSecondclassPost, SignupStartAt: &in10}, now); got != LayerHot {
 		t.Fatalf("10 分钟后截止应为 LayerHot，实际 %v", got)
 	}
 
 	// 恰好 20 分钟 → 边界内，活跃
 	in20 := now.Add(20 * time.Minute)
-	if got := LayerOf(&Item{SourceType: SourceSecondclassPost, SignupEndAt: &in20}, now); got != LayerHot {
+	if got := LayerOf(&Item{SourceType: SourceSecondclassPost, SignupStartAt: &in20}, now); got != LayerHot {
 		t.Fatalf("20 分钟后截止应为 LayerHot（边界含），实际 %v", got)
 	}
 
 	// 25 分钟 → 超出活跃窗口，常规
 	in25 := now.Add(25 * time.Minute)
-	if got := LayerOf(&Item{SourceType: SourceSecondclassPost, SignupEndAt: &in25}, now); got != LayerNormal {
+	if got := LayerOf(&Item{SourceType: SourceSecondclassPost, SignupStartAt: &in25}, now); got != LayerNormal {
 		t.Fatalf("25 分钟后截止应为 LayerNormal，实际 %v", got)
 	}
 }
@@ -136,7 +136,7 @@ func TestLayerOfHotWindow(t *testing.T) {
 func TestLayerOfExpired(t *testing.T) {
 	now := baseNow()
 	over := now.Add(-1 * time.Hour)
-	if got := LayerOf(&Item{SourceType: SourceSecondclassPost, SignupEndAt: &over}, now); got != LayerCold {
+	if got := LayerOf(&Item{SourceType: SourceSecondclassPost, SignupStartAt: &over}, now); got != LayerCold {
 		t.Fatalf("已截止应为 LayerCold，实际 %v", got)
 	}
 }
@@ -146,7 +146,7 @@ func TestLayerOfNonSecondclassIsNormal(t *testing.T) {
 	now := baseNow()
 	over := now.Add(-1 * time.Hour)
 	// 帖子的 SignupEndAt 即使被误设，也不该被判成 Cold
-	it := &Item{SourceType: SourcePost, SignupEndAt: &over}
+	it := &Item{SourceType: SourcePost, SignupStartAt: &over}
 	if got := LayerOf(it, now); got != LayerNormal {
 		t.Fatalf("非二课帖应为 LayerNormal，实际 %v", got)
 	}
@@ -170,7 +170,7 @@ func TestLayerOfNilSignupIsNormal(t *testing.T) {
 func TestShouldShowExpiredHiddenWithoutKeyword(t *testing.T) {
 	now := baseNow()
 	old := now.Add(-25 * time.Hour)
-	it := &Item{SourceType: SourceSecondclassPost, SignupEndAt: &old}
+	it := &Item{SourceType: SourceSecondclassPost, SignupStartAt: &old}
 
 	if ShouldShow(it, now, false) {
 		t.Fatal("无搜索时，截止超过 24 小时应不展示")
@@ -182,7 +182,7 @@ func TestShouldShowExpiredHiddenWithoutKeyword(t *testing.T) {
 func TestShouldShowExpiredVisibleWithKeyword(t *testing.T) {
 	now := baseNow()
 	old := now.Add(-25 * time.Hour)
-	it := &Item{SourceType: SourceSecondclassPost, SignupEndAt: &old}
+	it := &Item{SourceType: SourceSecondclassPost, SignupStartAt: &old}
 
 	if !ShouldShow(it, now, true) {
 		t.Fatal("有搜索时应保留过期内容（检索场景）")
@@ -193,7 +193,7 @@ func TestShouldShowExpiredVisibleWithKeyword(t *testing.T) {
 func TestShouldShowRecentlyExpiredVisible(t *testing.T) {
 	now := baseNow()
 	recent := now.Add(-1 * time.Hour)
-	it := &Item{SourceType: SourceSecondclassPost, SignupEndAt: &recent}
+	it := &Item{SourceType: SourceSecondclassPost, SignupStartAt: &recent}
 
 	if !ShouldShow(it, now, false) {
 		t.Fatal("刚过期（24 小时内）应仍然展示")
@@ -213,7 +213,7 @@ func TestListLayerOrder(t *testing.T) {
 	mk := func(id int64, st SourceType, title string, at time.Time, pinned bool, signup *time.Time) {
 		it, err := BuildItem(SourceInput{
 			SourceType: st, SourceID: id, Title: title,
-			PublishedAt: at, Pinned: pinned, SignupEndAt: signup,
+			PublishedAt: at, Pinned: pinned, SignupStartAt: signup,
 		})
 		if err != nil {
 			t.Fatalf("构造失败：%v", err)
@@ -261,7 +261,7 @@ func TestListHidesOldExpired(t *testing.T) {
 	old := now.Add(-25 * time.Hour)
 	it, _ := BuildItem(SourceInput{
 		SourceType: SourceSecondclassPost, SourceID: 1, Title: "太老了",
-		PublishedAt: now.Add(-26 * time.Hour), SignupEndAt: &old,
+		PublishedAt: now.Add(-26 * time.Hour), SignupStartAt: &old,
 	})
 	if err := svc.Upsert(ctx, it); err != nil {
 		t.Fatalf("写入失败：%v", err)
@@ -305,7 +305,7 @@ func TestLayerCursorPagination(t *testing.T) {
 		at := now.Add(-time.Duration(i) * time.Minute)
 		it, _ := BuildItem(SourceInput{
 			SourceType: SourceSecondclassPost, SourceID: int64(100 + i),
-			Title: "活跃", PublishedAt: at, SignupEndAt: &signup,
+			Title: "活跃", PublishedAt: at, SignupStartAt: &signup,
 		})
 		svc.Upsert(ctx, it)
 	}
@@ -314,7 +314,7 @@ func TestLayerCursorPagination(t *testing.T) {
 		at := now.Add(-time.Duration(i) * time.Minute)
 		it, _ := BuildItem(SourceInput{
 			SourceType: SourceSecondclassPost, SourceID: int64(200 + i),
-			Title: "已截止", PublishedAt: at, SignupEndAt: &over,
+			Title: "已截止", PublishedAt: at, SignupStartAt: &over,
 		})
 		svc.Upsert(ctx, it)
 	}
@@ -352,7 +352,7 @@ func TestLayerCursorPagination(t *testing.T) {
 func TestDecayWeightHotIsMax(t *testing.T) {
 	now := baseNow()
 	in10 := now.Add(10 * time.Minute)
-	w := DecayWeight(&Item{SourceType: SourceSecondclassPost, SignupEndAt: &in10}, now)
+	w := DecayWeight(&Item{SourceType: SourceSecondclassPost, SignupStartAt: &in10}, now)
 	if w != 1.0 {
 		t.Fatalf("活跃窗口内权重应为 1.0，实际 %v", w)
 	}
@@ -363,8 +363,8 @@ func TestDecayWeightExpiredDecreases(t *testing.T) {
 	recent := now.Add(-1 * time.Hour)
 	older := now.Add(-20 * time.Hour)
 
-	wRecent := DecayWeight(&Item{SourceType: SourceSecondclassPost, SignupEndAt: &recent}, now)
-	wOlder := DecayWeight(&Item{SourceType: SourceSecondclassPost, SignupEndAt: &older}, now)
+	wRecent := DecayWeight(&Item{SourceType: SourceSecondclassPost, SignupStartAt: &recent}, now)
+	wOlder := DecayWeight(&Item{SourceType: SourceSecondclassPost, SignupStartAt: &older}, now)
 
 	if wRecent <= wOlder {
 		t.Fatalf("越久权重应越小：recent=%v older=%v", wRecent, wOlder)

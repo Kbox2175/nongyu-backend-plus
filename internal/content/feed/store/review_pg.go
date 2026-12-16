@@ -44,7 +44,7 @@ func (r *ReviewPGRepo) ListReviewCandidates(ctx context.Context, limit int) ([]*
 
 	const q = `
 SELECT id, source_type, source_id, title, summary, cover_url,
-       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
        coalesce(first_submitted_by, 0), coalesce(first_submitted_via, ''),
        conflict_count, review_status,
        coalesce(reviewed_by, 0), reviewed_at
@@ -70,7 +70,7 @@ LIMIT $1`
 		var reviewedAt *time.Time
 		if err := rows.Scan(
 			&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
-			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupStartAt, &it.SignupEndAt,
 			&it.SearchText, &it.Payload,
 			&it.FirstSubmittedBy, &it.FirstSubmittedVia,
 			&it.ConflictCount, &it.ReviewStatus,

@@ -26,14 +26,14 @@ func seedExpiredActivity(t *testing.T, svc *Service, ctx context.Context, sid in
 	expired := now.Add(-48 * time.Hour)
 	signupEnd := now.Add(-30 * time.Hour) // 已截止超 24h → 列表中不展示
 	it, err := BuildItem(SourceInput{
-		SourceType:  SourceSecondclassPost,
-		SourceID:    sid,
-		Title:       "已截止很久的活动",
-		CoverURL:    "https://file.sicau.edu.cn/y.jpg",
-		PublishedAt: expired,
-		StartAt:     expired,
-		ExpiresAt:   &expired,
-		SignupEndAt: &signupEnd,
+		SourceType:    SourceSecondclassPost,
+		SourceID:      sid,
+		Title:         "已截止很久的活动",
+		CoverURL:      "https://file.sicau.edu.cn/y.jpg",
+		PublishedAt:   expired,
+		StartAt:       expired,
+		ExpiresAt:     &expired,
+		SignupStartAt: &signupEnd,
 		Extra: map[string]any{
 			"groupNos": []string{"123456789"},
 			"qqs":      []string{"987654321"},

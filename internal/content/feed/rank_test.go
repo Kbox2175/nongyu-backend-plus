@@ -97,7 +97,7 @@ func TestListHotLayerAndScoreOrder(t *testing.T) {
 	in10 := base.Add(10 * time.Minute)
 	urgent, _ := BuildItem(SourceInput{
 		SourceType: SourceSecondclassPost, SourceID: 2, Title: "即将截止",
-		PublishedAt: base.Add(-48 * time.Hour), SignupEndAt: &in10,
+		PublishedAt: base.Add(-48 * time.Hour), SignupStartAt: &in10,
 	})
 	if err := svc.Upsert(ctx, urgent); err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestListHotLayerAndScoreOrder(t *testing.T) {
 	over := base.Add(-1 * time.Hour)
 	expired, _ := BuildItem(SourceInput{
 		SourceType: SourceSecondclassPost, SourceID: 3, Title: "已截止",
-		PublishedAt: base.Add(-2 * time.Hour), SignupEndAt: &over,
+		PublishedAt: base.Add(-2 * time.Hour), SignupStartAt: &over,
 	})
 	if err := svc.Upsert(ctx, expired); err != nil {
 		t.Fatal(err)

@@ -115,32 +115,27 @@ func TestDetailFillsSignupEndAndLayer(t *testing.T) {
 	seedListActivity(t, svc, ctx, 100381522)
 
 	before, _ := repo.FindBySource(ctx, SourceSecondclassPost, 100381522)
-	if before.SignupEndAt != nil {
-		t.Fatal("列表阶段不该有 signupEndAt")
+	if before.SignupStartAt != nil {
+		t.Fatal("列表阶段不该有 signupStartAt")
 	}
 	now := svc.Now()
 	if l := LayerOf(before, now); l != LayerNormal {
 		t.Fatalf("列表阶段应落 LayerNormal，实际 %v", l)
 	}
 
-	// 补一个「10 分钟后截止」的报名时间。
-	//
-	// **必须按业务时区格式化**：ParseActTime 把不带时区的时间串
-	// 按东八区解析（上游就是这么给的）。若这里用 now 的本地时区格式化，
-	// 在 UTC 的 CI 环境下会差 8 小时，deadline 变成「8 小时前」，
-	// 于是落 LayerExpired 而不是 LayerHot。
+	// 补一个「10 分钟后报名开始」的时间。
 	deadline := now.Add(10 * time.Minute).In(biztime.Zone).Format("2006-01-02 15:04:05")
 	if err := svc.SubmitActivityDetail(ctx, ActivityDetailInput{
-		UpstreamID:    "100381522",
-		Description:   "正文",
-		SignupEndTime: deadline,
+		UpstreamID:      "100381522",
+		Description:     "正文",
+		SignupStartTime: deadline,
 	}); err != nil {
 		t.Fatalf("补全失败：%v", err)
 	}
 
 	after, _ := repo.FindBySource(ctx, SourceSecondclassPost, 100381522)
-	if after.SignupEndAt == nil {
-		t.Fatal("补全后应有 signupEndAt")
+	if after.SignupStartAt == nil {
+		t.Fatal("补全后应有 signupStartAt")
 	}
 	if l := LayerOf(after, now); l != LayerHot {
 		t.Fatalf("补全后应落 LayerHot（临期最活跃），实际 %v", l)

@@ -115,7 +115,7 @@ func TestPGLayerOrder(t *testing.T) {
 	in10 := base.Add(10 * time.Minute)
 	hot, _ := feed.BuildItem(feed.SourceInput{
 		SourceType: feed.SourceSecondclassPost, SourceID: 2, Title: "即将截止",
-		PublishedAt: base.Add(-1 * time.Hour), SignupEndAt: &in10,
+		PublishedAt: base.Add(-1 * time.Hour), SignupStartAt: &in10,
 	})
 	if err := svc.Upsert(ctx, hot); err != nil {
 		t.Fatalf("写入失败：%v", err)
@@ -129,7 +129,7 @@ func TestPGLayerOrder(t *testing.T) {
 	over := base.Add(-1 * time.Hour)
 	cold, _ := feed.BuildItem(feed.SourceInput{
 		SourceType: feed.SourceSecondclassPost, SourceID: 4, Title: "已截止",
-		PublishedAt: base.Add(-1 * time.Hour), SignupEndAt: &over,
+		PublishedAt: base.Add(-1 * time.Hour), SignupStartAt: &over,
 	})
 	if err := svc.Upsert(ctx, cold); err != nil {
 		t.Fatalf("写入失败：%v", err)
@@ -164,7 +164,7 @@ func TestPGHidesOldExpiredWithoutKeyword(t *testing.T) {
 	old := base.Add(-25 * time.Hour)
 	it, _ := feed.BuildItem(feed.SourceInput{
 		SourceType: feed.SourceSecondclassPost, SourceID: 1, Title: "太老的二课帖",
-		PublishedAt: base.Add(-26 * time.Hour), SignupEndAt: &old,
+		PublishedAt: base.Add(-26 * time.Hour), SignupStartAt: &old,
 	})
 	if err := svc.Upsert(ctx, it); err != nil {
 		t.Fatalf("写入失败：%v", err)
@@ -211,7 +211,7 @@ func TestPGLayerCursorPagination(t *testing.T) {
 		at := base.Add(-time.Duration(i) * time.Minute)
 		it, _ := feed.BuildItem(feed.SourceInput{
 			SourceType: feed.SourceSecondclassPost, SourceID: int64(100 + i),
-			Title: "活跃", PublishedAt: at, SignupEndAt: &signup,
+			Title: "活跃", PublishedAt: at, SignupStartAt: &signup,
 		})
 		if err := svc.Upsert(ctx, it); err != nil {
 			t.Fatalf("写入失败：%v", err)
@@ -222,7 +222,7 @@ func TestPGLayerCursorPagination(t *testing.T) {
 		at := base.Add(-time.Duration(i) * time.Minute)
 		it, _ := feed.BuildItem(feed.SourceInput{
 			SourceType: feed.SourceSecondclassPost, SourceID: int64(200 + i),
-			Title: "已截止", PublishedAt: at, SignupEndAt: &over,
+			Title: "已截止", PublishedAt: at, SignupStartAt: &over,
 		})
 		if err := svc.Upsert(ctx, it); err != nil {
 			t.Fatalf("写入失败：%v", err)
@@ -517,7 +517,7 @@ func TestPGListHotAndMetricsContract(t *testing.T) {
 		in10 := now.Add(10 * time.Minute)
 		urgent, _ := feed.BuildItem(feed.SourceInput{
 			SourceType: feed.SourceSecondclassPost, SourceID: 2, Title: "即将截止",
-			PublishedAt: now.Add(-24 * time.Hour), SignupEndAt: &in10,
+			PublishedAt: now.Add(-24 * time.Hour), SignupStartAt: &in10,
 		})
 		if err := svc.Upsert(ctx, urgent); err != nil {
 			t.Fatal(err)
@@ -538,7 +538,7 @@ func TestPGListHotAndMetricsContract(t *testing.T) {
 		over := now.Add(-1 * time.Hour)
 		cold, _ := feed.BuildItem(feed.SourceInput{
 			SourceType: feed.SourceSecondclassPost, SourceID: 3, Title: "已截止",
-			PublishedAt: now.Add(-2 * time.Hour), SignupEndAt: &over,
+			PublishedAt: now.Add(-2 * time.Hour), SignupStartAt: &over,
 		})
 		if err := svc.Upsert(ctx, cold); err != nil {
 			t.Fatal(err)
@@ -613,10 +613,10 @@ func TestPGListHotAndMetricsContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecomputeHotScores 失败：%v", err)
 	}
-	// later-30h = now-6h：pinned(now-100h) 与 urgent(now-24h) 在窗口外，
-	// 其余 3 条（now-5h, now-10m, now-2h）在窗口内
-	if n != 3 {
-		t.Fatalf("窗口内应重算 3 条，实际 %d", n)
+	// later-30h = now-6h：只有 pinned(now-100h) 在窗口外，
+	// 其余 4 条（urgent 的 FeedAt=SignupStartAt=now+10m、cold 的 FeedAt=now-1h、now-5h、now-10m）在窗口内
+	if n != 4 {
+		t.Fatalf("窗口内应重算 4 条，实际 %d", n)
 	}
 	afterRecompute, err := pgRepo.FindByID(ctx, pgOldHot.ID)
 	if err != nil {

@@ -160,14 +160,14 @@ func TestRealDataEndToEnd(t *testing.T) {
 		}
 
 		item, err := BuildItem(SourceInput{
-			SourceType:  SourceSecondclassPost,
-			SourceID:    sid,
-			Title:       it.Title,
-			Summary:     TruncateRunes(it.Description, 120),
-			PublishedAt: startAt,
-			StartAt:     startAt,
-			SignupEndAt: signupEnd,
-			BodyText:    it.Description,
+			SourceType:    SourceSecondclassPost,
+			SourceID:      sid,
+			Title:         it.Title,
+			Summary:       TruncateRunes(it.Description, 120),
+			PublishedAt:   startAt,
+			StartAt:       startAt,
+			SignupStartAt: signupEnd,
+			BodyText:      it.Description,
 			Extra: map[string]any{
 				"addr":       it.Addr,
 				"realPeriod": it.RealPeriod,
