@@ -24,10 +24,11 @@ const (
 	sniffHeaderLen = 512
 )
 
-// SniffMediaType 按内容嗅探图片格式，返回 (规范扩展名, contentType)。
+// SniffMediaType 按内容嗅探附件格式，返回 (规范扩展名, contentType)。
 //
 // 只看传入的头部字节，绝不看扩展名或客户端声明的 Content-Type —— 那两者
 // 可任意伪造，文件头骗不了人。返回 unsupported_media_type 表示不在白名单。
+// 文本会被嗅探成 "text/plain; charset=utf-8"，参数由 ValidateMediaType 归一化剥离。
 func SniffMediaType(header []byte) (string, string, error) {
 	if len(header) > sniffHeaderLen {
 		header = header[:sniffHeaderLen]

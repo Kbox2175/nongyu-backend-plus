@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"nongyu-backend-plus/internal/content/post/store"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -421,6 +422,53 @@ func TestUpload_AcceptsPngAndReturnsKey(t *testing.T) {
 	}
 	if got := store.PutCount(); got != 1 {
 		t.Fatalf("应真的写入对象存储一次，得到 %d", got)
+	}
+}
+
+func TestUpload_AcceptsPlainText_AndMapsToTxt(t *testing.T) {
+	r, _, _, store := newEnv(t)
+	// 纯文本：http.DetectContentType 返回 "text/plain; charset=utf-8"（带参数），
+	// 经 mime.ParseMediaType 归一化后应命中 text/plain 白名单 → .txt。
+	content := []byte("hello 农屿，这是帖子附件的纯文本说明 text/plain attachment")
+	code, body := uploadFile(t, r, "7", content, "note.txt")
+	if code != http.StatusCreated {
+		t.Fatalf("文本上传应 201，得到 %d %v", code, body)
+	}
+	key, _ := body["key"].(string)
+	if !strings.HasSuffix(key, ".txt") {
+		t.Fatalf("文本 key 应以 .txt 结尾：%s", key)
+	}
+	if !strings.HasPrefix(key, "posts/2026/11/") {
+		t.Fatalf("key 模板不符：%s", key)
+	}
+	if got := store.PutCount(); got != 1 {
+		t.Fatalf("应真的写入对象存储一次，得到 %d", got)
+	}
+}
+
+func TestValidateMediaType_StripsCharsetParam(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"text/plain; charset=utf-8", "txt", true},
+		{"text/plain", "txt", true},
+		{"text/plain; charset=iso-8859-1", "txt", true},
+		{"image/png", "png", true},
+		{"image/jpeg", "jpg", true},
+		{"text/html; charset=utf-8", "", false},
+		{"application/zip", "", false},
+	}
+	for _, c := range cases {
+		ext, err := post.ValidateMediaType(c.in)
+		if c.ok {
+			if err != nil || ext != c.want {
+				t.Fatalf("ValidateMediaType(%q) = (%q,%v)，期望 (%q,nil)", c.in, ext, err, c.want)
+			}
+		} else if err == nil {
+			t.Fatalf("ValidateMediaType(%q) 应被拒，却返回 %q", c.in, ext)
+		}
 	}
 }
 

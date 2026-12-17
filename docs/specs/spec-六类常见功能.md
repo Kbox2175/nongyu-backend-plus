@@ -272,7 +272,7 @@ type ObjectInfo struct {
 | `POST /posts/attachments` | 会话 | **后端中转**：`multipart/form-data` 单文件；服务端**流式**校验并转发到 `ObjectStore`，**不落本地盘**；返回 `{key}` 供 `POST /posts` 引用 |
 
 - **体积硬限在执行点**：单请求体经 `MaxBytesReader` 限死，**超过 5MB 直接拒绝**，不依赖存储侧策略。
-- **格式白名单**：`jpg|jpeg|png|webp|gif`；按内容嗅探而非仅看扩展名。
+- **格式白名单**：`jpg|jpeg|png|webp|gif`，另 `text/plain → .txt`（纯文本附件）；按内容嗅探而非仅看扩展名。`http.DetectContentType` 对文本返回 `text/plain; charset=utf-8`，匹配前经 `mime.ParseMediaType` 剥掉参数再查表。
 - **对象 key 模板**：`posts/{yyyy}/{MM}/{uuid}.{ext}`；预留 `announcements/{yyyy}/{MM}/{uuid}.{ext}` 前缀但**本期不实现**。
 - **数量上限 9 张**在 `POST /posts` 与 `PATCH /posts/:id` 处校验（非上传端点，因为上传是逐个的）。
 - 上传端点**限流复用既有 `RateLimitMiddleware`**。

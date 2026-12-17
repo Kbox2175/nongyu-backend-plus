@@ -12,6 +12,7 @@ package post
 import (
 	"encoding/base64"
 	"math"
+	"mime"
 	"strconv"
 	"strings"
 	"time"
@@ -384,19 +385,32 @@ func ValidateText(label, s string, max int) error {
 //
 // jpg 与 jpeg 是同一种编码，统一落 jpg；白名单按内容嗅探判定，
 // 扩展名只是 key 的后缀，不作为准入依据。
+//
+// text/plain 对应 .txt：纯文本（笔记/说明类附件，客户端按 key 读取）。
+// 注意 http.DetectContentType 对文本返回的是 "text/plain; charset=utf-8"，
+// 带了我们不关心的参数——查询前必须先经 mime.ParseMediaType 归一化（见下）。
 var allowedMedia = map[string]string{
 	"image/jpeg": "jpg",
 	"image/png":  "png",
 	"image/webp": "webp",
 	"image/gif":  "gif",
+	"text/plain": "txt",
 }
 
 // ValidateMediaType 把嗅探出的 MIME 映射为白名单扩展名；不在白名单返回
 // unsupported_media_type。
+//
+// http.DetectContentType 对文本返回 "text/plain; charset=utf-8"（带参数），
+// 与 map 里的 "text/plain" 精确串不等；所以先 mime.ParseMediaType 剥掉参数、
+// 统一小写，再查表。解析失败（异常形态）时按原始串（小写）兜底查询。
 func ValidateMediaType(contentType string) (string, error) {
-	ext, ok := allowedMedia[contentType]
+	mediaType := strings.ToLower(strings.TrimSpace(contentType))
+	if parsed, _, err := mime.ParseMediaType(mediaType); err == nil && parsed != "" {
+		mediaType = parsed
+	}
+	ext, ok := allowedMedia[mediaType]
 	if !ok {
-		return "", apperr.Errorf(apperr.CodeUnsupportedMedia, "不支持的图片格式：%s", contentType)
+		return "", apperr.Errorf(apperr.CodeUnsupportedMedia, "不支持的附件格式：%s", contentType)
 	}
 	return ext, nil
 }
