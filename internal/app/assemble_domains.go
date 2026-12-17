@@ -62,6 +62,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"nongyu-backend-plus/internal/extras/apikey"
 	"nongyu-backend-plus/internal/extras/classroom"
+	"nongyu-backend-plus/internal/extras/guides"
 )
 
 // domainDeps 是装配第四阶段的产物：需要挂到 App 上的运行时句柄。
@@ -731,6 +732,17 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		}
 	})
 	logger.Info("关于域已装配：App 侧 4 条只读（历史/荣誉/人员/协议）")
+
+	// ── 新手引导配置域 ──────────────────────────────────────────
+	//
+	// GET  /guides/:key       取一份引导覆盖层配置
+	// POST /guides/:key/seen  上报已看 / 已跳过（多设备同步首次状态）
+	//
+	// 与「关于」域同一口径：**用户会话必需**（不进 publicReadablePaths）。
+	// 客户端按本地 seenVersion < version 决定是否展示，服务端只做存储与校验。
+	guidesSvc := guides.New(repos.Guides)
+	guides.RegisterSession(engine, guidesSvc, currentUserIDOf)
+	logger.Info("引导配置域已装配：App 侧 2 条（取配置 / 上报已见）")
 
 	// ── 校内网站清单域 ────────────────────────────────────────────
 	//

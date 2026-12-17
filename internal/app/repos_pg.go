@@ -14,6 +14,7 @@ import (
 	aboutstore "nongyu-backend-plus/internal/extras/about/store"
 	apikeystore "nongyu-backend-plus/internal/extras/apikey/store"
 	classroomstore "nongyu-backend-plus/internal/extras/classroom/store"
+	guidesstore "nongyu-backend-plus/internal/extras/guides/store"
 	releasestore "nongyu-backend-plus/internal/extras/release/store"
 	trackstore "nongyu-backend-plus/internal/extras/track/store"
 	messagestore "nongyu-backend-plus/internal/message/store"
@@ -45,6 +46,7 @@ func newPGRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, erro
 		Chat:          chatstore.NewChatPGRepo(pool, now),
 		QR:            qrstore.NewQRPGRepo(pool),
 		Activities:    activitystore.NewActivityPGRepo(pool, now),
+		Guides:        guidesstore.NewPGRepo(pool, now),
 		Mode:          storeModePostgres,
 	}, nil
 }

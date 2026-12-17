@@ -31,6 +31,7 @@ import (
 	apikeystore "nongyu-backend-plus/internal/extras/apikey/store"
 	"nongyu-backend-plus/internal/extras/classroom"
 	classroomstore "nongyu-backend-plus/internal/extras/classroom/store"
+	"nongyu-backend-plus/internal/extras/guides"
 	releasestore "nongyu-backend-plus/internal/extras/release/store"
 	trackstore "nongyu-backend-plus/internal/extras/track/store"
 	messagestore "nongyu-backend-plus/internal/message/store"
@@ -79,6 +80,8 @@ type repoBundle struct {
 	QR qr.Repo
 	// Activities 是农屿活动与动态临时表。
 	Activities activity.Repo
+	// Guides 是新手引导配置与已见状态（migrations/0041）。
+	Guides guides.Repo
 	// Mode 供日志与 /status 报告「现在到底用的哪套」。
 	// 这个值必须如实反映实现，否则运维会误以为数据在库里。
 	Mode storeMode
@@ -103,6 +106,7 @@ func newRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, error)
 			Chat:          chatstore.NewChatMemoryRepo(now),
 			QR:            qrstore.NewQRMemoryRepo(),
 			Activities:    activitystore.NewActivityMemoryRepo(now),
+			Guides:        guides.NewMemoryRepo(),
 			Mode:          storeModeMemory,
 		}, nil
 	}
