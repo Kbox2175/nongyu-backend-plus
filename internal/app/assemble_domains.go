@@ -88,6 +88,13 @@ type domainDeps struct {
 }
 
 // buildDomains 构造并注册全部业务域路由。
+// clientAppID 是客户端（农屿 App）的 applicationId。
+//
+// 发布域「发布成功」时只对客户端本体同步版本历史：将来若有其它应用
+// （别的包名）复用同一套发布域，它们不应污染农屿自己的历史页。
+// 与客户端 app/build.gradle.kts 的 applicationId 一致（com.nongyu.appplus）。
+const clientAppID = "com.nongyu.appplus"
+
 func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id identityDeps, repos repoBundle, pgPool *pgxpool.Pool, logger *slog.Logger, auditStore mail.AuditStore, pgAudit *mail.PGAuditStore) (domainDeps, error) {
 	var d domainDeps
 	engine := httpStack.engine
@@ -702,6 +709,26 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 			return 0, false
 		}
 		return rec.VersionCode, true
+	})
+	// 发布成功 → 同步一条版本历史（「关于」页的 /about/history 数据源）。
+	// 只对客户端本体的 applicationId 同步：其它应用（将来可能的其它包名）
+	// 不应污染农屿自己的版本历史。
+	//
+	// 由装配层翻译事件（release 域与 about 域互不 import），与帖子域
+	// NotifyHook 同一手法。失败只记日志，不影响发布本身——版本历史是旁路。
+	releaseSvc.SetPublishedHook(func(hctx context.Context, ev release.PublishedEvent) {
+		if ev.AppID != clientAppID {
+			return
+		}
+		if err := aboutSvc.SyncHistoryFromRelease(hctx, about.ReleaseHistoryInput{
+			VersionCode: ev.VersionCode,
+			VersionName: ev.VersionName,
+			Changelog:   ev.Changelog,
+			ReleasedAt:  ev.PublishedAt,
+		}); err != nil {
+			logger.Warn("发布成功后同步版本历史失败（不影响发布）",
+				"versionCode", ev.VersionCode, "versionName", ev.VersionName, "err", err.Error())
+		}
 	})
 	logger.Info("关于域已装配：App 侧 4 条只读（历史/荣誉/人员/协议）")
 

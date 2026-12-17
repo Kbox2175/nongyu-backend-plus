@@ -28,10 +28,11 @@ type Options struct {
 
 // Service 是应用发布业务逻辑。不感知 HTTP、不直接碰 SQL / S3 SDK。
 type Service struct {
-	repo   Repo
-	store  platform.ObjectStore
-	clock  platform.Clock
-	logger *slog.Logger
+	repo      Repo
+	store     platform.ObjectStore
+	clock     platform.Clock
+	logger    *slog.Logger
+	published PublishedHook // 发布成功后的旁路钩子（由装配层注入，可为 nil）
 }
 
 // New 构造 Service。
@@ -138,6 +139,15 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (*Release, error) 
 
 	s.logger.Info("安装包已发布", "appId", appID, "versionCode", in.VersionCode,
 		"versionName", in.VersionName, "size", size, "sha256", sha)
+	// 旁路通知：让装配层把这次发布同步进「关于农屿」的版本历史。
+	// 钩子失败不应让发布失败——版本历史是展示数据，发布事实已落库。
+	s.firePublished(ctx, PublishedEvent{
+		AppID:       appID,
+		VersionCode: in.VersionCode,
+		VersionName: in.VersionName,
+		Changelog:   in.Changelog,
+		PublishedAt: rec.CreatedAt,
+	})
 	return rec, nil
 }
 
