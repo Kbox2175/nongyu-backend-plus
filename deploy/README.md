@@ -86,3 +86,50 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
 - `APP_ENV=prod` 强校验：`AUTH_KEY`/`TICKET_KEY` 非占位 ≥32 字节、`REDIS_ADDR` 必填、
   `APP_SIGNING_KEYS` 必填、`HTTP_ENFORCE` 不得关。
 - 当前 `APP_SIGNING_KEYS` 是开发内置值，正式发版前必须换生产密钥并做 kid 轮换。
+
+## 同步客户端版本（每次部署后必做）
+
+**客户端发版不会自动同步到服务器。** 客户端每发一版会在
+`NongyuSystem/nongyu-app-plus` 的 GitHub Release 上挂 `app-user-release.apk`
+（tag `v<versionName>`），而服务器「应用发布」域的 `app_releases` 表 + MinIO 包体
+**不会自动获得**这些版本——不补录，客户端检查更新永远看到旧版本。
+
+**比对**（服务器现有版本）：
+
+```bash
+# 在服务器上查 app_releases（或走 /releases/android/latest?applicationId=com.nongyu.appplus）
+docker exec nongyu-postgres psql -U <dbuser> -d nongyu \
+  -c "SELECT version_code, version_name FROM app_releases WHERE app_id='com.nongyu.appplus' ORDER BY version_code;"
+```
+
+**客户端所有版本**：
+
+```bash
+gh release list -R NongyuSystem/nongyu-app-plus --limit 100
+gh api repos/NongyuSystem/nongyu-app-plus/releases?per_page=100
+```
+
+**每个缺失版本的上传**（`POST /admin/releases`，multipart）：
+
+```bash
+curl -sS -X POST "http://103.236.88.53:57979/admin/releases" \
+  -H "Authorization: Bearer <admin 会话令牌>" \
+  -F "applicationId=com.nongyu.appplus" \
+  -F "versionCode=<该 tag 的 versionCode>" \
+  -F "versionName=<versionName，如 0.0.79test>" \
+  -F "changelog=<Release 标题或说明>" \
+  -F "file=@app-user-release.apk"
+```
+
+注意：
+
+- `versionCode` / `versionName` 从该 Release 的 tag 里的
+  `app/build.gradle.kts` 读（`versionCode = N` / `versionName = "X"`），不要靠猜；
+- **按 `versionCode` 升序**上传，`latest` 取 versionCode 最大者，顺序错了 latest 语义会错；
+- 版本不可变：同一 `(applicationId, versionCode)` 重复上传返回 `409`，可视为已存在跳过；
+- admin 令牌：用管理员账号走 `POST /identity/login/admin`，或由已有 admin 会话签发。
+  **令牌不要写进仓库或脚本**。
+
+当前测试版全部版本（0.0.1test~0.0.21test、0.0.38test~0.0.52test、0.0.55test~0.0.78test、
+0.0.79test）均已在 2026-12-17 补齐；旧版本 `v0.1.2test~v0.1.6test` 已重排为
+`v0.0.15test~v0.0.19test`（见 GitHub Releases）。

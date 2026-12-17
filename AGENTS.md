@@ -40,6 +40,25 @@ scripts/dev-start.bat  # Windows cmd
 
 **不要新建 `scripts/dev-run.ps1` 之类的并行启动脚本**——已有 `dev-start.{sh,ps1,bat}` 三平台版本。
 
+## 部署后同步客户端版本（强制，2026-12-17 维护者定）
+
+**每次部署后端服务器时，都要检查客户端（`NongyuSystem/nongyu-app-plus`）是否有新版本还没放到服务器上；有就上传登记。**
+
+客户端每发一版都会在 GitHub Release 上传 `app-user-release.apk`（tag `v<versionName>`），
+但服务器上的「应用发布」域（`app_releases` 表 + MinIO 包体）**不会自动同步**——
+需要部署时手动把缺失版本登记进去，否则客户端检查更新永远拿到旧版本。
+
+步骤（详细操作见 `deploy/README.md`「同步客户端版本」）：
+
+1. 列出客户端全部 GitHub Release，与服务器 `app_releases`（`app_id = 'com.nongyu.appplus'`）比对；
+2. 对新版本从该 Release 的 tag 里读 `app/build.gradle.kts` 的 `versionCode` / `versionName`；
+3. `POST /admin/releases`（multipart：`file` + `applicationId=com.nongyu.appplus` +
+   `versionCode` + `versionName` + `changelog`）把缺失版本登记进服务器；
+4. 按 `versionCode` 升序上传，保证 latest 语义正确。
+
+**上传需要 admin 会话令牌**（管理台登录 `/identity/login/admin`，或由管理员会话签发）；
+不要往仓库里写任何密钥。
+
 ## 依赖策略（2026-11-11 维护者拍板，全仓生效）
 
 **新增依赖不必逐次请示**，但**必须承担删除义务**：删功能、换实现、或某依赖已无任何代码路径使用后，**同一次变更里就要把它删掉**，不允许"留着以后可能用"。
