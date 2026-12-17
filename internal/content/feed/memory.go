@@ -135,8 +135,10 @@ func (r *MemoryRepo) List(_ context.Context, q Query, after Cursor, limit int) (
 
 	var out []*Item
 	for _, it := range r.items {
-		// 注意：内存实现用 map delete 表示删除，没有 DeletedAt 字段，
-		// 所以这里不需要判 deleted_at（PG 实现要判）。
+		// 已软删的不进用户列表（PG 的 List 有 deleted_at IS NULL，这边要对齐）。
+		if !it.DeletedAt.IsZero() {
+			continue
+		}
 		// 过期过滤**只作用于推荐场景**（无搜索），与 PG 实现一致。
 		// 搜索要找历史上存在过的内容，不能被 expires_at 挡掉。
 		if !hasKeyword {
@@ -219,11 +221,13 @@ func (r *MemoryRepo) FindByID(_ context.Context, id int64) (*Item, error) {
 }
 
 // FindBySource 按 (来源类型, 上游 id) 取单条。
+//
+// 与 PG 实现对齐：过滤已软删（PG 的 SQL 有 deleted_at IS NULL）。
 func (r *MemoryRepo) FindBySource(_ context.Context, st SourceType, sourceID int64) (*Item, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, it := range r.items {
-		if it.SourceType == st && it.SourceID == sourceID {
+		if it.SourceType == st && it.SourceID == sourceID && it.DeletedAt.IsZero() {
 			cp := *it
 			return &cp, nil
 		}
@@ -231,29 +235,97 @@ func (r *MemoryRepo) FindBySource(_ context.Context, st SourceType, sourceID int
 	return nil, ErrNotFound
 }
 
-// MarkDeleted 软删。
 // MarkDeleted 软删（幂等）。
 //
-// 内存实现直接删 map 条目（与 PG 的保留行 + deleted_at 不同）：
-// 内存仓储只用于测试与本地开发，没有历史统计需求。
-// 两种实现对外都表现为「FindByID 取不到」，语义一致。
-func (r *MemoryRepo) MarkDeleted(_ context.Context, id int64, _ time.Time) error {
+// 与 PG 实现对齐：保留条目、只写 DeletedAt（不再删 map 条目），
+// 这样管理端能列出已删条目并恢复（Restore）。
+func (r *MemoryRepo) MarkDeleted(_ context.Context, id int64, at time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.items, id)
+	if it, ok := r.items[id]; ok && it.DeletedAt.IsZero() {
+		it.DeletedAt = at
+	}
 	return nil
 }
 
 // DeleteBySource 按来源软删。
-func (r *MemoryRepo) DeleteBySource(_ context.Context, st SourceType, sourceID int64, _ time.Time) error {
+func (r *MemoryRepo) DeleteBySource(_ context.Context, st SourceType, sourceID int64, at time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for id, it := range r.items {
-		if it.SourceType == st && it.SourceID == sourceID {
-			delete(r.items, id)
+	for _, it := range r.items {
+		if it.SourceType == st && it.SourceID == sourceID && it.DeletedAt.IsZero() {
+			it.DeletedAt = at
 		}
 	}
 	return nil
+}
+
+// Restore 撤销软删（管理端）。
+//
+// 不存在返回 ErrNotFound；未删除时幂等（不改）。
+func (r *MemoryRepo) Restore(_ context.Context, id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	it, ok := r.items[id]
+	if !ok {
+		return ErrNotFound
+	}
+	it.DeletedAt = time.Time{}
+	return nil
+}
+
+// AdminList 管理端列表：含已删、含已过期，按 id DESC 游标翻页。
+//
+// 与 PG 的 AdminList 行为对齐（见 store/feed_pg.go）。
+func (r *MemoryRepo) AdminList(_ context.Context, q AdminQuery, afterID int64, limit int) ([]*Item, bool, error) {
+	if limit <= 0 {
+		return nil, false, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []*Item
+	for _, it := range r.items {
+		// 删除状态过滤。
+		if q.OnlyDeleted {
+			if it.DeletedAt.IsZero() {
+				continue
+			}
+		} else if !q.IncludeDeleted && !it.DeletedAt.IsZero() {
+			continue
+		}
+		if q.Source != "" && it.SourceType != q.Source {
+			continue
+		}
+		if q.ReviewStatus != "" && it.ReviewStatus != q.ReviewStatus {
+			continue
+		}
+		if !q.From.IsZero() && it.FeedAt.Before(q.From) {
+			continue
+		}
+		if !q.To.IsZero() && it.FeedAt.After(q.To) {
+			continue
+		}
+		if kw := strings.TrimSpace(q.Keyword); kw != "" {
+			if !strings.Contains(strings.ToLower(it.Title), strings.ToLower(kw)) &&
+				!strings.Contains(strings.ToLower(it.SearchText), strings.ToLower(kw)) {
+				continue
+			}
+		}
+		if afterID > 0 && it.ID >= afterID {
+			continue
+		}
+		cp := *it
+		out = append(out, &cp)
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
 }
 
 // ListHot 按热度取一页，排序与过滤与 PG 实现逐字对齐。

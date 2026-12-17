@@ -60,6 +60,25 @@ type Repo interface {
 	// MarkDeleted 软删（幂等）。源被删时调用，不物理删除。
 	MarkDeleted(ctx context.Context, id int64, at time.Time) error
 
+	// Restore 撤销软删（管理端专用）。
+	//
+	// 与 MarkDeleted 对称：把 deleted_at 置回 NULL。
+	// 不存在的 id 返回 ErrNotFound；未删除的条目 Restore 是幂等的（不动）。
+	//
+	// 为什么需要「撤销删除」：内容被误删后唯一恢复途径是改库。
+	// 管理端列表能看到软删条目，就该能恢复它们——否则「列表看得到、
+	// 只能去数据库改」是一件说不通的事。
+	Restore(ctx context.Context, id int64) error
+
+	// AdminList 管理端列表：**含已删、含已过期**，可按 reviewStatus 筛选。
+	//
+	// 按 id DESC 游标翻页（afterID 为上一页最小 id；零值第一页）。
+	// 返回 hasMore。
+	//
+	// 与 List 分开而不是加开关：List 的过滤是用户端安全语义
+	// （已删/已过期不能出现在用户面前），给它加开关漏传就会泄露。
+	AdminList(ctx context.Context, q AdminQuery, afterID int64, limit int) (items []*Item, hasMore bool, err error)
+
 	// DeleteBySource 按来源软删：源对象在各自域里被删时，流里对应行要跟着下架。
 	DeleteBySource(ctx context.Context, st SourceType, sourceID int64, at time.Time) error
 

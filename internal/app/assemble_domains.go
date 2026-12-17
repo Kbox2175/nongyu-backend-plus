@@ -742,6 +742,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 客户端按本地 seenVersion < version 决定是否展示，服务端只做存储与校验。
 	guidesSvc := guides.New(repos.Guides)
 	guides.RegisterSession(engine, guidesSvc, currentUserIDOf)
+	// 管理端写配置：PUT /guides/:key（挂 adminGroup，见下方管理端段）。
 	logger.Info("引导配置域已装配：App 侧 2 条（取配置 / 上报已见）")
 
 	// ── 校内网站清单域 ────────────────────────────────────────────
@@ -934,6 +935,13 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		if feedReviewSvc != nil {
 			feed.RegisterReview(adminGroup, feedReviewSvc)
 		}
+		// 内容流管理端列表 / 下架 / 恢复（GET/DELETE/POST /admin/feed/items*）。
+		//
+		// 与 review 的分工：review 是「抽样核对」，这里是「全量管理」。
+		// 同样必须在 adminGroup 下——列表含联系方式明文、删除会改全局可见内容。
+		if feedSvc != nil {
+			feed.RegisterAdmin(adminGroup, feedSvc)
+		}
 		// 敏感词库管理：增删改后立即让前缀树失效，新词马上生效。
 		if moderationWordsRepo != nil {
 			post.RegisterModerationWords(adminGroup, moderationWordsRepo, moderationWordCache, auditStore, logger)
@@ -959,6 +967,11 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		apikey.RegisterAdmin(adminGroup, amapKeySvc)
 		// 教务公共服务取数账号 + 公共缓存失效（仅管理员）。
 		jiaowu.RegisterFetchAccountAdmin(adminGroup, fetchAccountAdmin, jiaowuSvc)
+		// 二课公共缓存清理（仅管理员）：公共类是全校共享键，
+		// 普通端点拒绝失效，管理员主动清一次（改上游/换 schema 后立即生效）。
+		if secondclassSvc != nil {
+			secondclass.RegisterAdmin(adminGroup, secondclassSvc)
+		}
 		// 皮肤包 B 端上传 / 列表 / 激活（issue #53）。与管理台同一套
 		// admin 会话 + role 门槛；CreatedBy 取已认证会话的用户 ID 字符串。
 		skin.RegisterAdmin(adminGroup, skinSvc, func(c *gin.Context) (string, bool) {
@@ -977,6 +990,9 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		about.RegisterAdmin(adminGroup, aboutSvc)
 		// 校内网站清单：管理端 CRUD（会直接出现在客户端「校内网站」页）。
 		sites.RegisterAdmin(adminGroup, sitesSvc)
+		// 引导配置：管理端写配置（PUT /guides/:key）。
+		// 与「关于」域同一套 admin 会话 + role 门槛：引导内容直接面向全体用户展示。
+		guides.RegisterAdmin(adminGroup, guidesSvc)
 		// 按学号读画像：与 /admin/* 同一套门槛（admin 会话 + role>=1）。
 		if id.userSvc != nil {
 			identityuser.RegisterAdmin(adminGroup, id.userSvc, id.store)

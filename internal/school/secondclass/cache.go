@@ -44,6 +44,8 @@ var (
 	// ErrPublicCacheReadOnly 表示试图失效一个公共类（全站共享键）的缓存。
 	// 共享键只有一份，任何学生删掉就是清空全校缓存，故一律拒绝。
 	ErrPublicCacheReadOnly = errors.New("secondclass: 公共缓存不允许普通端点失效")
+	// ErrNotSharedDataType 表示管理端清理公共缓存时传了私有类。
+	ErrNotSharedDataType = errors.New("secondclass: 该类型不是公共服务，请用普通失效端点")
 )
 
 // InvalidPayloadError 表示回传体超限或 schema 不合格（规格 §3.2 的 invalid_payload）。
@@ -231,8 +233,8 @@ func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, p
 // CacheInvalidate 让该用户该类型的缓存失效（规格 §6.12：60 秒节流）。
 //
 // 公共类（全站共享键）**拒绝普通端点失效**：key 是全校唯一一份，任一学生删掉就是
-// 清空全校缓存，属拒绝服务。它们只能随新鲜度窗口自然过期，或由运维直接删 Redis 键。
-// 这与教务侧 ErrPublicCacheAdminOnly 的取舍一致（那边另开了管理端入口，本域暂无）。
+// 清空全校缓存，属拒绝服务。它们只能随新鲜度窗口自然过期，或经管理端
+// `DELETE /admin/secondclass/public-cache/:dataType` 清理（见 InvalidatePublicCache）。
 //
 // 用 TryAcquire 做间隔标记：它是「熔断返回 (false,nil)」的节流语义，
 // **不是** fail-closed 互斥（探索笔记「不要照抄」第 6 条）。熔断/不可判定时同样回
@@ -263,6 +265,29 @@ func (s *Service) CacheInvalidate(ctx context.Context, userID string, dt DataTyp
 
 // RefreshRetryAfter 返回「刷新过于频繁」时建议客户端等待的秒数。
 func RefreshRetryAfter() int { return int(refreshInterval / time.Second) }
+
+// InvalidatePublicCache 删除公共类全站共享键（仅管理端调用）。
+//
+// 与普通失效分开：公共缓存是全校共享一份，普通端点拒绝删它（见
+// ErrPublicCacheReadOnly）；管理员主动清理是唯一入口。
+// 不做 60 秒节流——管理员主动清理不应被限流。
+//
+// params 用于带参的公共类型（如 actMemberList 按 actId 分键）：
+// 管理端通过 query 传同样的参数，才能定位到对应那条公共缓存。
+func (s *Service) InvalidatePublicCache(ctx context.Context, dt DataType, params map[string]string) error {
+	if !dt.IsShared() {
+		return ErrNotSharedDataType
+	}
+	if s.cache == nil {
+		return ErrCacheUnavailable
+	}
+	if err := s.cache.Delete(ctx, cacheDataKey("", dt, params)); err != nil {
+		s.audit(ctx, "", "secondclass.public_cache_invalidate", "delete_failed", string(dt))
+		return fmt.Errorf("secondclass: 删除公共缓存失败: %w", err)
+	}
+	s.audit(ctx, "", "secondclass.public_cache_invalidate", "ok", string(dt))
+	return nil
+}
 
 // snapshotOf 把缓存的内部条目转成对外快照。
 func snapshotOf(entry cachedEntry, stale bool) CacheSnapshot {

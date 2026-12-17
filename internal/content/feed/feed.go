@@ -307,3 +307,31 @@ type Query struct {
 	// Limit 单页条数，调用方负责限制上限。
 	Limit int
 }
+
+// AdminQuery 是管理端内容列表的筛选条件。
+//
+// 与 Query 分开的原因：面向用户的 Query 有两层过滤（未删、未过期、
+// 无搜索时隐藏已截止超 24h 的二课帖），管理端恰恰要「看到全部」，
+// 包括已删与已过期；还要按 reviewStatus 筛选。
+// 把管理员选项塞进 Query 会让用户端读路径凭空多出三个开关，
+// 一旦漏传就变成「用户能看见已删内容」。
+type AdminQuery struct {
+	// Source 为空表示不过滤来源。
+	Source SourceType
+
+	// ReviewStatus 为空表示不过滤；取值 pending/verified/suspicious。
+	ReviewStatus string
+
+	// Keyword 标题/摘要/搜索文本模糊匹配。
+	Keyword string
+
+	// IncludeDeleted=false 只看未删（默认）；true 表示含已删。
+	IncludeDeleted bool
+
+	// OnlyDeleted=true 只看已删（与 IncludeDeleted 互斥，OnlyDeleted 优先）。
+	OnlyDeleted bool
+
+	// From / To 按 FeedAt 的时间范围（零值不限）。
+	From time.Time
+	To   time.Time
+}

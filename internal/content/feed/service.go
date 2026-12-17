@@ -245,6 +245,45 @@ func (s *Service) GetBySource(ctx context.Context, st SourceType, sourceID int64
 	return it, nil
 }
 
+// AdminList 管理端列表：含已删、含已过期，按 id DESC 游标翻页。
+//
+// 与 List 分开：用户端 List 的过滤是安全语义（已删/已过期不能出现在
+// 用户面前），管理端恰恰要看到全部。两者共用 Query 会让「漏传开关＝
+// 泄露已删内容」，所以独立成方法。
+func (s *Service) AdminList(ctx context.Context, q AdminQuery, afterID int64, limit int) ([]*Item, bool, error) {
+	if limit <= 0 {
+		limit = DefaultLimit
+	}
+	if limit > MaxLimit {
+		limit = MaxLimit
+	}
+	return s.repo.AdminList(ctx, q, afterID, limit)
+}
+
+// AdminDelete 管理端软删一条内容（幂等：已删再删也返回 nil）。
+func (s *Service) AdminDelete(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return ErrNotFound
+	}
+	// 先确认存在：不存在给 404，而不是静默成功。
+	// 不用 FindByID 的返回直接判删——它「含已软删」，已删的再删也是幂等成功。
+	if _, err := s.repo.FindByID(ctx, id); err != nil {
+		return err
+	}
+	return s.repo.MarkDeleted(ctx, id, s.now())
+}
+
+// AdminRestore 管理端撤销软删。
+func (s *Service) AdminRestore(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return ErrNotFound
+	}
+	return s.repo.Restore(ctx, id)
+}
+
+// 管理员列表条数上限。
+const AdminMaxLimit = 200
+
 // EncodeCursor 把游标编成不透明串（供 handler 输出）。
 //
 // 为什么不复用 pagination.Encode：它只有 (Time, ID, Flag bool) 三个维度，

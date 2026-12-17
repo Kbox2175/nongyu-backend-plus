@@ -637,6 +637,122 @@ WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL`
 	return nil
 }
 
+// Restore 撤销软删（管理端）。
+//
+// 不存在返回 feed.ErrNotFound；未删除时幂等（UPDATE 影响 0 行也算成功）。
+func (r *FeedPGRepo) Restore(ctx context.Context, id int64) error {
+	const q = `UPDATE feed_items SET deleted_at = NULL WHERE id = $1`
+	tag, err := r.pool.Exec(ctx, q, id)
+	if err != nil {
+		return fmt.Errorf("feed: 恢复软删失败：%w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return feed.ErrNotFound
+	}
+	return nil
+}
+
+// AdminList 管理端列表：含已删、含已过期，按 id DESC 游标翻页。
+func (r *FeedPGRepo) AdminList(ctx context.Context, q feed.AdminQuery, afterID int64, limit int) ([]*feed.Item, bool, error) {
+	if limit <= 0 {
+		return nil, false, nil
+	}
+	var (
+		conds []string
+		args  []any
+	)
+	// 删除状态过滤。
+	if q.OnlyDeleted {
+		conds = append(conds, "deleted_at IS NOT NULL")
+	} else if !q.IncludeDeleted {
+		conds = append(conds, "deleted_at IS NULL")
+	}
+	if q.Source != "" {
+		args = append(args, string(q.Source))
+		conds = append(conds, fmt.Sprintf("source_type = $%d", len(args)))
+	}
+	if q.ReviewStatus != "" {
+		args = append(args, q.ReviewStatus)
+		conds = append(conds, fmt.Sprintf("review_status = $%d", len(args)))
+	}
+	if !q.From.IsZero() {
+		args = append(args, q.From)
+		conds = append(conds, fmt.Sprintf("feed_at >= $%d", len(args)))
+	}
+	if !q.To.IsZero() {
+		args = append(args, q.To)
+		conds = append(conds, fmt.Sprintf("feed_at <= $%d", len(args)))
+	}
+	if kw := strings.TrimSpace(q.Keyword); kw != "" {
+		pattern := "%" + escapeLike(kw) + "%"
+		args = append(args, pattern)
+		n := len(args)
+		conds = append(conds, fmt.Sprintf("(title ILIKE $%d OR search_text ILIKE $%d)", n, n))
+	}
+	// 游标：id DESC，取比 afterID 小的。
+	if afterID > 0 {
+		args = append(args, afterID)
+		conds = append(conds, fmt.Sprintf("id < $%d", len(args)))
+	}
+
+	where := "TRUE"
+	if len(conds) > 0 {
+		where = strings.Join(conds, " AND ")
+	}
+	// 多取一条判断 hasMore。
+	args = append(args, limit+1)
+	sql := fmt.Sprintf(`
+SELECT id, source_type, source_id, title, summary, cover_url,
+       feed_at, pinned, expires_at, signup_start_at, signup_end_at, search_text, payload,
+       click_count, like_count, favorite_count, reply_count, hot_score,
+       (source_type = 'ad') AS sponsored,
+       deleted_at,
+       coalesce(first_submitted_by, 0), coalesce(first_submitted_via, ''),
+       conflict_count, review_status, coalesce(reviewed_by, 0), reviewed_at
+FROM feed_items
+WHERE %s
+ORDER BY id DESC
+LIMIT $%d`, where, len(args))
+
+	rows, err := r.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("feed: 管理端列表查询失败：%w", err)
+	}
+	defer rows.Close()
+
+	out := make([]*feed.Item, 0, limit)
+	for rows.Next() {
+		var it feed.Item
+		var st string
+		var deletedAt, reviewedAt *time.Time
+		if err := rows.Scan(
+			&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
+			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupStartAt, &it.SignupEndAt,
+			&it.SearchText, &it.Payload,
+			&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
+			&it.Sponsored, &deletedAt,
+			&it.FirstSubmittedBy, &it.FirstSubmittedVia,
+			&it.ConflictCount, &it.ReviewStatus, &it.ReviewedBy, &reviewedAt,
+		); err != nil {
+			return nil, false, fmt.Errorf("feed: 扫描管理端列表项失败：%w", err)
+		}
+		it.SourceType = feed.SourceType(st)
+		if deletedAt != nil {
+			it.DeletedAt = *deletedAt
+		}
+		it.ReviewedAt = reviewedAt
+		out = append(out, &it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("feed: 遍历管理端列表失败：%w", err)
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
+}
+
 // sourcePriorSQL 与 feed.SourcePrior 及 migrations/0027_content_ranking.sql 逐字一致。
 const sourcePriorSQL = `CASE source_type
     WHEN 'activity'         THEN 1.5
