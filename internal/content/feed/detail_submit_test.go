@@ -286,6 +286,50 @@ func TestDetailSearchTextMasked(t *testing.T) {
 	}
 }
 
+// TestDetailWritesContactIntoPayload 验证详情补全会把从正文提取的联系方式
+// 写进 payload（groupNos / qqs / phones / contactNames）。
+//
+// 事故：活动 100390242「暖冬筑城·执笔述光」的正文里
+// 「加入活动答疑群（群号：XXX）」的群号被 ExtractContact 正确识别
+// （search_text 里数字被抹成空格可证），但 detail 路径的 mergeDetailIntoPayload
+// 没把 contact 合进 payload —— 客户端按 payload 展示时看不到群号。
+//
+// 根因：列表接口 description 恒空（实测 20/20），列表路径的 ExtractContact
+// 永远拿不到东西；详情路径有正文却没做这一步，两条路径各缺一半。
+func TestDetailWritesContactIntoPayload(t *testing.T) {
+	svc, repo := newSubmitService()
+	ctx := context.Background()
+	seedListActivity(t, svc, ctx, 100390242)
+
+	desc := "5.报名方式：加入活动答疑群（群号：1062157773），12月16日12:00—12月17日18:00填写报名表单。" +
+		"6.活动负责人：雷方舟15640845905。"
+	if err := svc.SubmitActivityDetail(ctx, ActivityDetailInput{
+		UpstreamID:  "100390242",
+		Description: desc,
+	}); err != nil {
+		t.Fatalf("补全失败：%v", err)
+	}
+
+	it, _ := repo.FindBySource(ctx, SourceSecondclassPost, 100390242)
+	var payload map[string]any
+	if err := json.Unmarshal(it.Payload, &payload); err != nil {
+		t.Fatalf("payload 非法：%v", err)
+	}
+
+	groups, _ := payload["groupNos"].([]any)
+	if len(groups) == 0 || groups[0] != "1062157773" {
+		t.Fatalf("payload.groupNos 应含 1062157773，实际 %v", payload["groupNos"])
+	}
+	phones, _ := payload["phones"].([]any)
+	if len(phones) == 0 || phones[0] != "15640845905" {
+		t.Fatalf("payload.phones 应含 15640845905，实际 %v", payload["phones"])
+	}
+	// 脱敏照旧：群号与手机号都不能进摘要与搜索索引。
+	if contains(it.Summary, "1062157773") || contains(it.SearchText, "1062157773") {
+		t.Fatalf("群号不该进摘要/搜索索引：summary=%q", it.Summary)
+	}
+}
+
 // contains 是 strings.Contains 的小包装，避免本文件再多一个 import。
 func contains(s, sub string) bool {
 	if len(sub) == 0 {

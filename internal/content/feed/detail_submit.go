@@ -118,23 +118,10 @@ func (s *Service) SubmitActivityDetail(ctx context.Context, in ActivityDetailInp
 
 	// ③ 合并 payload：在已有基础上加/改详情字段。
 	//
-	// 这是本函数最要紧的一步：直接 Upsert 会整体覆盖 payload，
-	// 把 addr / scope / typeName 等列表字段全抹掉。
-	merged, err := mergeDetailIntoPayload(existing.Payload, in, signupStart, signupEnd)
-	if err != nil {
-		return err
-	}
-
-	// ④ 重建条目：保留原有标题/封面/时间，只替换需要更新的字段。
-	//
 	// 这里不能走 BuildItem(SourceInput{...}) 的常规路径——
 	// 那会重新算 summary/search_text，而我们需要的是
 	// 「用新的 description 重算摘要与搜索文本」。
 	desc := strings.TrimSpace(in.Description)
-	if desc == "" {
-		// 详情没给正文时，保持原样（可能之前已经补过）。
-		desc = ""
-	}
 
 	contact := ExtractContact(desc)
 	summary := existing.Summary
@@ -144,6 +131,17 @@ func (s *Service) SubmitActivityDetail(ctx context.Context, in ActivityDetailInp
 		// 搜索索引用脱敏正文（与 SubmitActivities 同口径，
 		// 否则手机号会进索引，见 privacy.go）。
 		searchText = buildSearchText(existing.Title, summary, maskContacts(desc, contact))
+	}
+
+	// ④ 合并 payload：把详情字段与从正文提取的联系方式写进去。
+	//
+	// 联系方式必须在**详情路径**写：列表接口的 description 恒空（实测 20/20），
+	// 所以列表那一步 ExtractContact 永远拿不到东西，groupNos 等字段
+	// 只能等详情补全时才有正文可提。这里漏合并会让「缓存里有正文、
+	// 但 payload 没有群号」——客户端按 payload 展示时就看到空。
+	merged, err := mergeDetailIntoPayload(existing.Payload, in, signupStart, signupEnd, contact)
+	if err != nil {
+		return err
 	}
 
 	it := &Item{
@@ -180,7 +178,7 @@ func (s *Service) SubmitActivityDetail(ctx context.Context, in ActivityDetailInp
 //
 // 语义：**只加/改详情相关的键**，其余键原样保留。
 // 这样列表写入的 addr / scope / typeName / tagNames 不会被抹掉。
-func mergeDetailIntoPayload(existing []byte, in ActivityDetailInput, signupStart, signupEnd *time.Time) ([]byte, error) {
+func mergeDetailIntoPayload(existing []byte, in ActivityDetailInput, signupStart, signupEnd *time.Time, contact ContactInfo) ([]byte, error) {
 	merged := map[string]any{}
 	if len(existing) > 0 {
 		if err := json.Unmarshal(existing, &merged); err != nil {
@@ -202,6 +200,25 @@ func mergeDetailIntoPayload(existing []byte, in ActivityDetailInput, signupStart
 	}
 	if signupEnd != nil {
 		merged["signupEndTime"] = signupEnd.UTC().Format(time.RFC3339)
+	}
+
+	// 从正文提取的联系方式：详情补全是它们**唯一**的写入时机
+	// （列表接口的 description 恒空，列表路径那一步 ExtractContact 什么也拿不到）。
+	// 有值才写，与 submit.go 的列表路径同一组键名，客户端读 payload 时才一致。
+	if len(contact.GroupNos) > 0 {
+		merged["groupNos"] = contact.GroupNos
+	}
+	if len(contact.QQs) > 0 {
+		merged["qqs"] = contact.QQs
+	}
+	if len(contact.Phones) > 0 {
+		merged["phones"] = contact.Phones
+	}
+	if len(contact.Names) > 0 {
+		merged["contactNames"] = contact.Names
+	}
+	if contact.ScoreText != "" {
+		merged["scoreText"] = contact.ScoreText
 	}
 
 	// 标记「已补详情」：让消费方（客户端/排障）能区分
