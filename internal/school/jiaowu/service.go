@@ -206,12 +206,17 @@ func (s *Service) currentTicketTTL() time.Duration {
 	return ticketTTL
 }
 
-func (s *Service) recordLoginOutcome(ok bool) {
+// recordLoginOutcome 记录一次登录/换票的成功或失败，供续期调度器观测。
+//
+// 成功时 expiresAt 是这张票的到期时刻（由调用方从票据保管记录读出或按写入 TTL 算出）：
+// 调度器用「到期窗口 = expiresAt − now」推算观测周期（详见 RenewScheduler.RecordSuccess）。
+// 零值表示未知到期时刻（此时只记成功时刻，不动周期）。
+func (s *Service) recordLoginOutcome(ok bool, expiresAt time.Time) {
 	if s.scheduler == nil {
 		return
 	}
 	if ok {
-		s.scheduler.RecordSuccess(s.clock.Now())
+		s.scheduler.RecordSuccess(s.clock.Now(), expiresAt)
 	} else {
 		s.scheduler.RecordFailure(s.clock.Now())
 	}
@@ -515,23 +520,23 @@ func (s *Service) LoginWithAccel(ctx context.Context) (AccelResult, error) {
 	resp, err := s.doer.Do(ctx, req)
 	if err != nil {
 		// 出站层拒绝（含闸口拦截）同样按「免密不成立」回落，不重试。
-		s.recordLoginOutcome(false)
+		s.recordLoginOutcome(false, time.Time{})
 		return s.fallbackToCaptcha()
 	}
 	if resp == nil {
-		s.recordLoginOutcome(false)
+		s.recordLoginOutcome(false, time.Time{})
 		return s.fallbackToCaptcha()
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		s.recordLoginOutcome(false)
+		s.recordLoginOutcome(false, time.Time{})
 		return s.fallbackToCaptcha()
 	}
 	// 只有「含 st 的有效成功信封」才算免密换票成立；一个 200 登录页 HTML
 	// 或失败信封都不算（N3）。门户 appid 免密能力未验证，默认关闭 + 严格判定。
 	if !accelEnvelopeOK(raw) {
-		s.recordLoginOutcome(false)
+		s.recordLoginOutcome(false, time.Time{})
 		return s.fallbackToCaptcha()
 	}
 
@@ -540,10 +545,11 @@ func (s *Service) LoginWithAccel(ctx context.Context) (AccelResult, error) {
 	if err != nil {
 		return AccelResult{}, err
 	}
-	if err := s.tickets.Put(ctx, "accel-user", sealed, s.clock.Now().Add(s.currentTicketTTL())); err != nil {
+	expiresAt := s.clock.Now().Add(s.currentTicketTTL())
+	if err := s.tickets.Put(ctx, "accel-user", sealed, expiresAt); err != nil {
 		return AccelResult{}, err
 	}
-	s.recordLoginOutcome(true)
+	s.recordLoginOutcome(true, expiresAt)
 	s.audit(ctx, "accel-user", "login_accel", "ok", string(school.TargetWebvpn))
 	return AccelResult{NeedCaptcha: false}, nil
 }
@@ -591,10 +597,24 @@ func (s *Service) RenewFor(ctx context.Context, userID string) {
 		// 会把真正需要续期的人挤掉，导致 tgt 过期、被迫重新登录——
 		// 那是比限流出站更差的用户体验。
 		s.refundOutbound(userID)
-		s.recordLoginOutcome(false)
+		if errors.Is(err, ErrCredentialRejected) {
+			// 学校侧已判保管凭据失效：重试无用，也不再收紧观测周期（收紧没有意义）；
+			// 记独立结果便于运维一眼识别「需重新登录学校认证」。
+			s.audit(ctx, userID, "renew", "credential_rejected", string(school.TargetAuth))
+			return
+		}
+		s.recordLoginOutcome(false, time.Time{})
 		s.audit(ctx, userID, "renew", "refresh_failed", string(school.TargetAuth))
 		return
 	}
-	s.recordLoginOutcome(true)
+	// 用新票的到期窗口推算观测周期（expiresAt − now）；读不到到期时刻就传零值，
+	// 调度器只记成功时刻、不动周期。
+	var expiresAt time.Time
+	if s.tickets != nil {
+		if _, exp, err := s.tickets.Get(ctx, userID); err == nil {
+			expiresAt = exp
+		}
+	}
+	s.recordLoginOutcome(true, expiresAt)
 	s.audit(ctx, userID, "renew", "ok", string(school.TargetAuth))
 }

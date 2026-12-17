@@ -151,7 +151,7 @@ func TestRenewPeriodIsObservedNotHardcoded(t *testing.T) {
 		t.Fatalf("首次失败后周期应保守收紧且不超过初始上限，实际 %v (初始 %v)", afterFailure, initial)
 	}
 	// 记录成功时刻后周期仍为正、可继续观测。
-	sched.RecordSuccess(clock.Now().Add(1 * time.Hour))
+	sched.RecordSuccess(clock.Now().Add(1*time.Hour), time.Time{})
 	if sched.ObservedPeriod() <= 0 {
 		t.Fatalf("记录成功时刻后周期仍应为正")
 	}

@@ -43,6 +43,20 @@ var (
 	ErrMissingCookie      = errors.New("schoolauth: 保管记录缺少整套会话 cookie（代码/数据问题，非用户需重登）")
 )
 
+// tgtRejectedSentinel 是「保管的 tgt 已被学校侧判失效」的存储标记（明文哨兵，
+// 与 TGTBundle JSON 天然互斥：它不会解析成 TGT）。
+//
+// 为什么用标记而不是直接删记录（2026-12-17 排查）：删了之后 EnsureFresh 只会报
+// 「没有可用的 tgt（本地无记录且客户端未提供）」，上层与客户端分不清「从没登录过」
+// 与「凭据被学校判失效、需要重新登录」——后者才是可行动信号。学校侧可能提前拒绝
+// 一张本地 TTL 还没到的 tgt，若不留标记，系统会一直拿死票换票、一直失败。
+// 标记 30 分钟后自然过期；客户端重新登录（Save）也会直接覆盖它。
+const tgtRejectedSentinel = "\x00tgt-rejected"
+
+// tgtRejectedMarkTTL 是失效标记的存活期：够短，避免长期把「没有凭据」误报成
+// 「凭据被拒」；够长，覆盖用户看到错误后去重新登录的那段时间。
+const tgtRejectedMarkTTL = 30 * time.Minute
+
 // TGTCipher 是加解密能力（与密码镜像用不同密钥）。
 type TGTCipher interface {
 	Seal(plaintext []byte) ([]byte, error)
@@ -190,6 +204,10 @@ func (m *TGTManager) Load(ctx context.Context, userID string) (TGTBundle, time.T
 	if err != nil {
 		return TGTBundle{}, time.Time{}, err
 	}
+	// 失效标记：学校侧已拒绝这组凭据，需重新登录学校统一身份认证。
+	if string(plain) == tgtRejectedSentinel {
+		return TGTBundle{}, expiresAt, fmt.Errorf("%w：保管的 tgt 已被学校侧判失效，需重新登录学校统一身份认证", ErrCredentialRejected)
+	}
 	var b TGTBundle
 	if json.Unmarshal(plain, &b) == nil && b.TGT != "" {
 		return b, expiresAt, nil
@@ -216,6 +234,13 @@ func (m *TGTManager) EnsureFresh(ctx context.Context, userID string, fallback Cr
 				return "", fmt.Errorf("schoolauth: 续期失败：%w", rerr)
 			}
 			return refreshed, nil
+		} else if errors.Is(err, ErrCredentialRejected) {
+			// 保管的 tgt 已被学校侧判失效：除非本次带了新的客户端凭据（那会走
+			// 下面的 fallback 换票并覆盖失效标记），否则直接回报需重新登录——
+			// 不再拿死票反复换票。
+			if cookieValue(fallback, goAdminTgtCookie) == "" {
+				return "", err
+			}
 		} else if !platform.IsNotFound(err) {
 			return "", err
 		}
@@ -244,6 +269,11 @@ func (m *TGTManager) refreshWith(ctx context.Context, userID string, b TGTBundle
 		// 按底层语义分流（#25）：只有「学校侧明确拒绝」才归为凭据失效、要求用户重登；
 		// 网络/解析/解密等基础设施故障不能被误标成「需重登」——那会误导排查方向。
 		if errors.Is(err, ErrTicketRejected) {
+			// 同时把保管记录标成失效：否则后续调用（本地 TTL 没到）仍会拿这张
+			// 被学校拒绝的死票换票，反复失败（2026-12-17 排查）。
+			if userID != "" {
+				_ = m.MarkRejected(ctx, userID)
+			}
 			return "", fmt.Errorf("%w：%v", ErrCredentialRejected, err)
 		}
 		return "", fmt.Errorf("schoolauth: 续期失败（基础设施问题，重登无用）：%w", err)
@@ -263,6 +293,20 @@ func (m *TGTManager) refreshWith(ctx context.Context, userID string, b TGTBundle
 		return b.TGT, nil
 	}
 	return res.TGT, nil
+}
+
+// MarkRejected 把保管记录标成「已被学校侧拒绝」的哨兵（不直接删，见 tgtRejectedSentinel）。
+//
+// 写入失败不致命：调用方已经在处理换票失败，标记只是一个可行动信号。
+func (m *TGTManager) MarkRejected(ctx context.Context, userID string) error {
+	if userID == "" {
+		return nil
+	}
+	sealed, err := m.cipher.Seal([]byte(tgtRejectedSentinel))
+	if err != nil {
+		return err
+	}
+	return m.store.Put(ctx, userID, sealed, m.clock.Now().Add(tgtRejectedMarkTTL))
 }
 
 // Clear 删除保管的 tgt（登出/用户解绑时调用）。

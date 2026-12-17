@@ -2,10 +2,23 @@ package bridge
 
 import (
 	"context"
+	"errors"
 
 	"nongyu-backend-plus/internal/school/jiaowu"
 	"nongyu-backend-plus/internal/school/schoolauth"
 )
+
+// translateCredentialErr 把 schoolauth 的「学校侧拒绝凭据」翻成 jiaowu 子域自己的
+// 哨兵错误（jiaowu 不 import schoolauth，翻译是装配层职责）。
+//
+// 只有这一种错误需要翻译：它是「需重新登录学校认证」的可行动信号，上层要拿它
+// 区分会话不可用（可重试）与凭据失效（重试无用）。
+func translateCredentialErr(err error) error {
+	if err != nil && errors.Is(err, schoolauth.ErrCredentialRejected) {
+		return jiaowu.ErrCredentialRejected
+	}
+	return err
+}
 
 // JiaowuSession 把 schoolauth 的建会话能力接成教务缓存 miss 要的接口。
 // 装配层做翻译，jiaowu 不 import schoolauth。
@@ -16,7 +29,7 @@ type JiaowuSession struct {
 func (b JiaowuSession) IssueSession(ctx context.Context, userID string) ([]jiaowu.IssuedCookie, error) {
 	raw, err := b.src.IssueSessionCookies(ctx, userID)
 	if err != nil {
-		return nil, err
+		return nil, translateCredentialErr(err)
 	}
 	return toIssued(raw), nil
 }
@@ -26,12 +39,20 @@ func (b JiaowuSession) IssueSession(ctx context.Context, userID string) ([]jiaow
 // 与 IssueSession 的区别：IssueSession 走直连教务域建会话（要 ASPSESSIONID），
 // 这条只换 st，不建会话——会话由 jiaowu 包按编码地址回投 caslogin 三跳完成。
 func (b JiaowuSession) IssueJiaowuST(ctx context.Context, userID string) (string, error) {
-	return b.src.IssueJiaowuST(ctx, userID)
+	st, err := b.src.IssueJiaowuST(ctx, userID)
+	if err != nil {
+		return "", translateCredentialErr(err)
+	}
+	return st, nil
 }
 
 // RefreshTGT 让续期回调走真正的 tgt 续期，而不是自己拼假请求再覆盖存储。
 func (b JiaowuSession) RefreshTGT(ctx context.Context, userID string) (string, error) {
-	return b.src.RefreshTGT(ctx, userID)
+	tgt, err := b.src.RefreshTGT(ctx, userID)
+	if err != nil {
+		return "", translateCredentialErr(err)
+	}
+	return tgt, nil
 }
 
 // FetchAccountST 让公共类取数账号用「整套 auth cookie」换教务 st。

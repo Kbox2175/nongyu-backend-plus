@@ -1089,3 +1089,35 @@ func TestCache_HitDoesNotIssueSession(t *testing.T) {
 		t.Fatalf("命中不应建会话，实际调用 %d 次", issuer.calls)
 	}
 }
+
+// TestCache_MissCredentialRejectedIsActionable 学校侧明确拒绝了保管的学校认证凭据
+// （go-admin-tgt 失效）时：响应标 session=credential_rejected、**不下发地址**——
+// 没有 cookie 的地址打过去只会拿到 302（2026-12-17 排查的 302 路径）；
+// 并记独立审计结果，便于运维识别这是「需重新登录学校认证」而非临时失败。
+func TestCache_MissCredentialRejectedIsActionable(t *testing.T) {
+	engine, svc, _, _ := newCacheTestServer(t, "user-1")
+	audit := &recordingAuditStore{}
+	svc.BindAuditStore(audit)
+	svc.BindSessionIssuer(&fakeSessionIssuer{err: ErrCredentialRejected})
+
+	code, body := doJSONHeader(t, engine, http.MethodGet, "/school/jiaowu/cache/course", "",
+		HeaderCampusNetwork, "direct")
+	if code != http.StatusOK {
+		t.Fatalf("应 200，实际 %d", code)
+	}
+	if body["code"] != "cache_miss" || body["session"] != "credential_rejected" {
+		t.Fatalf("body = %v", body)
+	}
+	if addr, _ := body["address"].(string); addr != "" {
+		t.Fatalf("凭据被拒时不应下发地址（否则客户端拿到 302），实际 %q", addr)
+	}
+	found := false
+	for _, r := range audit.results("cache_miss") {
+		if r == "credential_rejected" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应记 cache_miss|credential_rejected 审计，实际 %v", audit.results("cache_miss"))
+	}
+}

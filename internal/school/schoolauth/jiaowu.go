@@ -133,11 +133,11 @@ func (s *JiaowuSource) FetchAcademic(ctx context.Context, cred Credential) (RawA
 	//     客户端交来的只作为兜底。
 	//   - 没接 TGTManager 时：必须由客户端每次提供。
 	tgt := cookieValue(cred, goAdminTgtCookie)
+	userID := ""
+	if cred.UserID != 0 {
+		userID = strconv.FormatInt(cred.UserID, 10)
+	}
 	if s.tgt != nil {
-		userID := ""
-		if cred.UserID != 0 {
-			userID = strconv.FormatInt(cred.UserID, 10)
-		}
 		fresh, err := s.tgt.EnsureFresh(ctx, userID, cred)
 		if err != nil {
 			return RawAcademic{}, err
@@ -156,7 +156,7 @@ func (s *JiaowuSource) FetchAcademic(ctx context.Context, cred Credential) (RawA
 	// 整套 cookie（含 tgt 的最新值）：换票必须带全套，不能只带 tgt。
 	st, refreshedTGT, err := s.exchangeTicket(ctx, tgt, cred.FullCookieHeader(tgt))
 	if err != nil {
-		return RawAcademic{}, err
+		return RawAcademic{}, s.noteExchangeErr(ctx, userID, err)
 	}
 
 	// 2) 回投建立教务会话（跟随白名单内的跳转）。
@@ -333,11 +333,11 @@ func (s *JiaowuSource) FetchPage(ctx context.Context, cred Credential, path stri
 	}
 
 	tgt := cookieValue(cred, goAdminTgtCookie)
+	userID := ""
+	if cred.UserID != 0 {
+		userID = strconv.FormatInt(cred.UserID, 10)
+	}
 	if s.tgt != nil {
-		userID := ""
-		if cred.UserID != 0 {
-			userID = strconv.FormatInt(cred.UserID, 10)
-		}
 		fresh, err := s.tgt.EnsureFresh(ctx, userID, cred)
 		if err != nil {
 			return nil, err
@@ -350,7 +350,7 @@ func (s *JiaowuSource) FetchPage(ctx context.Context, cred Credential, path stri
 
 	st, _, err := s.exchangeTicket(ctx, tgt, cred.FullCookieHeader(tgt))
 	if err != nil {
-		return nil, err
+		return nil, s.noteExchangeErr(ctx, userID, err)
 	}
 	sessionCookies, err := s.establishSession(ctx, st)
 	if err != nil {
@@ -381,11 +381,11 @@ func (s *JiaowuSource) FetchPage(ctx context.Context, cred Credential, path stri
 // 一次出站请求同时拿到身份，且**不需要 Bearer**（真实客户端没有）。
 func (s *JiaowuSource) ExchangeForIdentity(ctx context.Context, cred Credential) (TicketIdentity, error) {
 	tgt := cookieValue(cred, goAdminTgtCookie)
+	userID := ""
+	if cred.UserID != 0 {
+		userID = strconv.FormatInt(cred.UserID, 10)
+	}
 	if s.tgt != nil {
-		userID := ""
-		if cred.UserID != 0 {
-			userID = strconv.FormatInt(cred.UserID, 10)
-		}
 		fresh, err := s.tgt.EnsureFresh(ctx, userID, cred)
 		if err != nil {
 			return TicketIdentity{}, err
@@ -398,7 +398,7 @@ func (s *JiaowuSource) ExchangeForIdentity(ctx context.Context, cred Credential)
 
 	_, _, user, err := s.exchangeTicketFull(ctx, tgt, cred.CookieHeader())
 	if err != nil {
-		return TicketIdentity{}, err
+		return TicketIdentity{}, s.noteExchangeErr(ctx, userID, err)
 	}
 	if strings.TrimSpace(user.Number) == "" {
 		return TicketIdentity{}, fmt.Errorf("schoolauth: 换票响应未返回学号")
@@ -479,6 +479,24 @@ func (s *JiaowuSource) establishSession(ctx context.Context, st string) (string,
 	return "", fmt.Errorf("schoolauth: 跳转次数超过上限")
 }
 
+// noteExchangeErr 归一「学校侧明确拒绝换票」的信号：
+//   - 把保管的 tgt 标成失效（MarkRejected）——不再拿死票反复换票；
+//   - 归类为 ErrCredentialRejected（需重新登录学校统一身份认证）。
+//
+// 为什么必须在换票这一步做：EnsureFresh 只看本地到期时间——本地 9 天 TTL 没到就
+// 直接返回旧 tgt，随后的 exchangeTicket 才真正打学校。学校侧提前判失效时，失败
+// 就发生在调用方这里；不处理的话就会一直拿同一张死票重试到用户自己发现
+// （2026-12-17 排查）。
+func (s *JiaowuSource) noteExchangeErr(ctx context.Context, userID string, err error) error {
+	if err == nil || !errors.Is(err, ErrTicketRejected) {
+		return err
+	}
+	if s.tgt != nil && userID != "" {
+		_ = s.tgt.MarkRejected(ctx, userID)
+	}
+	return fmt.Errorf("%w：%v", ErrCredentialRejected, err)
+}
+
 // IssueSessionCookies 用已保管的 tgt 换票并建立教务会话，只返回 cookie，不抓业务页。
 //
 // tgt 留在服务端。返回给调用方的是教务域会话（ASPSESSIONID* 等），不含 go-admin-tgt。
@@ -499,7 +517,7 @@ func (s *JiaowuSource) IssueSessionCookies(ctx context.Context, userID string) (
 	}
 	st, _, err := s.exchangeTicket(ctx, tgt, "")
 	if err != nil {
-		return nil, err
+		return nil, s.noteExchangeErr(ctx, userID, err)
 	}
 	raw, err := s.establishSession(ctx, st)
 	if err != nil {
@@ -560,7 +578,7 @@ func (s *JiaowuSource) IssueJiaowuST(ctx context.Context, userID string) (string
 	}
 	st, _, err := s.exchangeTicket(ctx, tgt, "")
 	if err != nil {
-		return "", err
+		return "", s.noteExchangeErr(ctx, userID, err)
 	}
 	if strings.TrimSpace(st) == "" {
 		return "", fmt.Errorf("schoolauth: 换票未返回 service ticket")

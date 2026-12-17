@@ -510,3 +510,58 @@ func TestTGTManager_SaveAcceptsAndRoundTrips(t *testing.T) {
 		t.Fatalf("往返失真: want %q got %q", tgt, got.TGT)
 	}
 }
+
+// TestTGTManager_RejectedCredentialIsMarkedAndNotRetried 学校侧拒绝换票后必须把保管
+// 记录标成失效：后续 EnsureFresh 直接回报 ErrCredentialRejected，不再拿死票出站
+// （2026-12-17 排查：学校侧提前判失效，本地 9 天 TTL 未到会一直重试）。
+func TestTGTManager_RejectedCredentialIsMarkedAndNotRetried(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/api/v1/cas/login": {body: `{"requestId":"r","code":500,"msg":"未登录","data":""}`},
+	}}
+	src, err := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{Doer: d})
+	if err != nil {
+		t.Fatalf("NewJiaowuSource: %v", err)
+	}
+	m := newManagerWithSource(t, src)
+	ctx := context.Background()
+
+	if _, err := m.EnsureFresh(ctx, "u1", schoolauth.Credential{}); !errors.Is(err, schoolauth.ErrCredentialRejected) {
+		t.Fatalf("首次应归类为 ErrCredentialRejected，实际 %v", err)
+	}
+	firstCalls := len(d.requests)
+	if firstCalls == 0 {
+		t.Fatal("首次拒绝应真的发出换票请求")
+	}
+
+	// 再调一次：失效标记命中，不再出站，仍回报 ErrCredentialRejected。
+	if _, err := m.EnsureFresh(ctx, "u1", schoolauth.Credential{}); !errors.Is(err, schoolauth.ErrCredentialRejected) {
+		t.Fatalf("标记失效后应继续回报 ErrCredentialRejected，实际 %v", err)
+	}
+	if got := len(d.requests); got != firstCalls {
+		t.Fatalf("标记失效后不应再发换票请求，实际 %d → %d", firstCalls, got)
+	}
+}
+
+// TestTGTManager_SaveClearsRejectedMark 重新交票（Save）必须覆盖失效标记：标记只是
+// 短时的「需重登」信号，不能挡住用户重新登录后的正常换票。
+func TestTGTManager_SaveClearsRejectedMark(t *testing.T) {
+	m := newTestManager(t, newMemTGTStore(), platform.NewMockClock(time.Now()))
+	ctx := context.Background()
+
+	if err := m.MarkRejected(ctx, "u1"); err != nil {
+		t.Fatalf("MarkRejected: %v", err)
+	}
+	if _, err := m.EnsureFresh(ctx, "u1", schoolauth.Credential{}); !errors.Is(err, schoolauth.ErrCredentialRejected) {
+		t.Fatalf("标记后应回报 ErrCredentialRejected，实际 %v", err)
+	}
+	if err := m.Save(ctx, "u1", testBundle("201690:TGT:NEW")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, _, err := m.Load(ctx, "u1")
+	if err != nil {
+		t.Fatalf("Save 覆盖标记后应能正常 Load，实际 %v", err)
+	}
+	if got.TGT != "201690:TGT:NEW" {
+		t.Fatalf("应恢复为新 tgt，实际 %q", got.TGT)
+	}
+}

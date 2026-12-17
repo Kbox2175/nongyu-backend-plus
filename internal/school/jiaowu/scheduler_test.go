@@ -168,3 +168,47 @@ func TestSchedulerRunOnce_StopsOnContextCancel(t *testing.T) {
 		t.Fatalf("ctx 取消后应停止剩余候选，实际 executed=%d count=%d", executed, count)
 	}
 }
+
+// TestSchedulerSuccessDoesNotCollapseObservedPeriod 观测周期必须由**到期窗口**推算，
+// 不能再由「距上次成功的间隔」反推：同轮里两个用户几秒内先后成功曾把周期压到 1h，
+// 让 9 天后才到期的票永远进不了候选、自动续期停摆（2026-12-17 排查）。
+func TestSchedulerSuccessDoesNotCollapseObservedPeriod(t *testing.T) {
+	tickets := platform.NewMockTicketStore()
+	now := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
+	clock := platform.NewMockClock(now)
+	sched := jiaowu.NewRenewScheduler(tickets, clock)
+
+	// 到期窗口 9 天；同一轮内两秒后又一个用户成功。
+	sched.RecordSuccess(now, now.Add(9*24*time.Hour))
+	sched.RecordSuccess(now.Add(2*time.Second), now.Add(9*24*time.Hour+2*time.Second))
+
+	if got := sched.ObservedPeriod(); got < 9*24*time.Hour {
+		t.Fatalf("观测周期应由到期窗口推算（9 天），不能被几秒的成功间隔压小，实际 %v", got)
+	}
+}
+
+// TestSchedulerPlanningWindowCappedToRenewLead 候选窗口最多向前看 renewLead（24h）：
+// 不能拿整个观测周期当窗口，否则所有票每轮都进候选（空转续期、烧出站配额）。
+func TestSchedulerPlanningWindowCappedToRenewLead(t *testing.T) {
+	tickets := platform.NewMockTicketStore()
+	now := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
+	clock := platform.NewMockClock(now)
+	sched := jiaowu.NewRenewScheduler(tickets, clock)
+
+	// 剩余 3 天的票不该是候选（超过 24h 续期提前量）。
+	if err := tickets.Put(nil, "u-3d", []byte("sealed"), now.Add(3*24*time.Hour)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	// 剩余 12 小时的票应是候选。
+	if err := tickets.Put(nil, "u-12h", []byte("sealed"), now.Add(12*time.Hour)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	count, err := sched.RunOnce(context.Background(), func(context.Context, string) {})
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("应只挑出 24h 内到期的 1 个候选，实际 %d", count)
+	}
+}

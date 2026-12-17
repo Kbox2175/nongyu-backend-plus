@@ -2,6 +2,7 @@ package schoolauth_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/school/schoolauth"
@@ -448,5 +449,51 @@ func TestJiaowuSource_FetchPageRejectsAbsoluteURL(t *testing.T) {
 	}
 	if n := len(d.requests); n != 0 {
 		t.Fatalf("非法路径不得出站，实际 %d 次", n)
+	}
+}
+
+// TestIssueJiaowuST_RejectedMarksTGT 本地 tgt 未临期（EnsureFresh 直接返回旧 tgt）、
+// 换票被学校明确拒绝时：必须把 tgt 标成失效并归类为 ErrCredentialRejected，
+// 后续不再拿这张死票出站（2026-12-17 排查：学校侧提前判失效）。
+func TestIssueJiaowuST_RejectedMarksTGT(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/api/v1/cas/login": {body: `{"requestId":"r","code":500,"msg":"未登录","data":""}`},
+	}}
+	src, err := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{
+		Doer:          d,
+		AuthBaseURL:   "https://auth.sicau.edu.cn",
+		JiaowuBaseURL: "https://jiaowu.sicau.edu.cn",
+	})
+	if err != nil {
+		t.Fatalf("NewJiaowuSource: %v", err)
+	}
+	now := time.Date(2026, 11, 16, 8, 0, 0, 0, time.UTC)
+	mgr, err := schoolauth.NewTGTManager(schoolauth.TGTManagerOptions{
+		Store:  newMemTGTStore(),
+		Cipher: platform.NewMockCipher("tgt-key-for-tests-32-bytes!!!!!"),
+		Source: src,
+		Clock:  platform.NewMockClock(now),
+	})
+	if err != nil {
+		t.Fatalf("NewTGTManager: %v", err)
+	}
+	// 未临期（默认 TTL 9 天 / RefreshBefore 24h）→ EnsureFresh 直接给旧 tgt。
+	if err := mgr.Save(context.Background(), "42", testBundle("201690:TGT:stored")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	src.WithTGT(mgr)
+
+	if _, err := src.IssueJiaowuST(context.Background(), "42"); !errors.Is(err, schoolauth.ErrCredentialRejected) {
+		t.Fatalf("学校拒绝换票应归类 ErrCredentialRejected，实际 %v", err)
+	}
+	calls := len(d.requests)
+	if calls == 0 {
+		t.Fatal("换票被拒前应真的发出过请求")
+	}
+	if _, err := mgr.EnsureFresh(context.Background(), "42", schoolauth.Credential{}); !errors.Is(err, schoolauth.ErrCredentialRejected) {
+		t.Fatalf("失效标记后应继续回报 ErrCredentialRejected，实际 %v", err)
+	}
+	if got := len(d.requests); got != calls {
+		t.Fatalf("失效标记后不应再发换票请求，实际 %d → %d", calls, got)
 	}
 }

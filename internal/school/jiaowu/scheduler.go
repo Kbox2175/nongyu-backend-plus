@@ -23,6 +23,16 @@ const (
 	observationWindow = 9 * 24 * time.Hour
 	// minObservedPeriod 是周期下界，防止反复失败把周期压到接近零。
 	minObservedPeriod = time.Hour
+	// renewLead 是续期提前量上限：候选窗口最多向前看这么久。
+	//
+	// 为什么不能直接拿观测周期（最长 9 天）当候选窗口：票在签发时的到期时刻就是
+	// now+TTL，窗口等于整个周期会让**每一张票每一轮都进候选**——每 5 分钟一次
+	// RenewFor（空转：EnsureFresh 未临期不出站）既耗用户的出站配额又刷审计；
+	// 而真正会触发换票的阈值是 TGTManager 的 refreshBefore（默认 24h）。取 24h
+	// 与该阈值对齐：进候选的票，正好是「此刻换票会被真正执行」的票。
+	// （2026-12-17 复核：原先用 observed 当窗口 + RecordSuccess 把 observed 压成
+	// 1h，导致 9 天后到期的票永远进不了候选，自动续期停摆。）
+	renewLead = 24 * time.Hour
 	// staggerSlots 是把候选散列到的错峰槽位数。
 	staggerSlots = 16
 	// renewBatchLimit 是单轮续期扫描最多处理的候选数，避免一次扫全表。
@@ -143,29 +153,44 @@ func (s *RenewScheduler) ObservedPeriod() time.Duration {
 	return s.observed
 }
 
-// RecordSuccess 记录一次换票成功时刻；周期取「距上次成功」的正向间隔，夹在
-// (0, observationWindow] 内，绝不硬编码未知超时。
-func (s *RenewScheduler) RecordSuccess(at time.Time) {
+// RecordSuccess 记录一次换票成功，并用**到期窗口**推算观测周期。
+//
+// 不再用「距上次成功的间隔」——那个间隔只是调度（调用）间隔，不是凭据有效期：
+// 同一轮里两个用户几秒内先后成功，就会把周期压到 minObservedPeriod（1h），
+// 9 天后才到期的票从此永远进不了候选，自动续期等于停摆（2026-12-17 排查实证）。
+//
+// expiresAt 是这张票的到期时刻（由调用方从票据保管记录读出 / 按写入 TTL 算出）：
+// expiresAt − at 就是它的真实有效期，即「到期窗口」的观测值。零值表示未知，
+// 此时只记成功时刻、不动周期。
+func (s *RenewScheduler) RecordSuccess(at time.Time, expiresAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.lastOK.IsZero() && at.After(s.lastOK) {
-		if d := at.Sub(s.lastOK); d > 0 && d < s.observed {
-			s.observed = d
-		}
-	}
-	if s.observed < minObservedPeriod {
-		s.observed = minObservedPeriod
-	}
-	if s.observed > observationWindow {
-		s.observed = observationWindow
+	if !expiresAt.IsZero() && expiresAt.After(at) {
+		s.observed = clampObservedPeriod(expiresAt.Sub(at))
 	}
 	s.lastOK = at
 }
 
-// PlanningWindow 返回本次续期扫描的候选窗口：以现在为基准、向前看一个观测周期。
-// Plan 消费它，使「观测反推」真正参与挑选候选，而不是死配置。
+// clampObservedPeriod 把观测周期夹在 [minObservedPeriod, observationWindow]。
+func clampObservedPeriod(d time.Duration) time.Duration {
+	if d < minObservedPeriod {
+		return minObservedPeriod
+	}
+	if d > observationWindow {
+		return observationWindow
+	}
+	return d
+}
+
+// PlanningWindow 返回本次续期扫描的候选窗口：以现在为基准、向前看一个续期提前量。
+// 提前量 = min(观测周期, renewLead)——观测周期再长也不把「还远没到期」的票扫进来
+// （理由见 renewLead）。Plan 消费它，使「观测反推」真正参与挑选候选。
 func (s *RenewScheduler) PlanningWindow(now time.Time) time.Time {
-	return now.Add(s.ObservedPeriod())
+	lead := s.ObservedPeriod()
+	if lead > renewLead {
+		lead = renewLead
+	}
+	return now.Add(lead)
 }
 
 // RecordFailure 记录首次失败时刻；此后周期保守收紧（至少缩短一半、夹在
@@ -174,13 +199,7 @@ func (s *RenewScheduler) RecordFailure(at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastFail = at
-	s.observed = s.observed / 2
-	if s.observed < minObservedPeriod {
-		s.observed = minObservedPeriod
-	}
-	if s.observed > observationWindow {
-		s.observed = observationWindow
-	}
+	s.observed = clampObservedPeriod(s.observed / 2)
 }
 
 // RunOnce 执行一轮续期扫描：用观测周期算候选窗口 → Plan 挑选 → 按错峰槽位

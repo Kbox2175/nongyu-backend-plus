@@ -37,6 +37,14 @@ const (
 	maxLoginUUIDLen = 128
 )
 
+// ErrCredentialRejected 表示学校统一身份认证侧明确拒绝了服务端保管的凭据
+// （go-admin-tgt 已失效）：用户必须重新完成学校认证登录，重试无用。
+//
+// 由装配层的桥从 schoolauth.ErrCredentialRejected 翻译过来——jiaowu 子域
+// 不 import schoolauth（架构边界）。与 ErrWebVPNTicketExpired 的区别：
+// 后者是**网关票**失效（要重新登录 WebVPN），这个是**学校认证凭据**失效（要重登 CAS）。
+var ErrCredentialRejected = errors.New("jiaowu: 学校认证凭据已失效，需要重新登录学校统一身份认证")
+
 // ValidateLoginRequest 校验 POST /school/login 的请求体。
 func ValidateLoginRequest(in loginRequest) error {
 	code := strings.TrimSpace(in.Code)

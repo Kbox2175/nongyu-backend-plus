@@ -57,19 +57,26 @@ const webvpnExpiredMarkTTL = 30 * time.Minute
 // 每次下发前都重跑幂等 CAS 三跳，代价是每次 miss 多 3~4 次出站（仅校外未命中）。
 //
 // 预热失败不阻塞下发地址与票（返回 cookies + false），但 session 标 unavailable。
-func (s *Service) webvpnCookiesForClient(ctx context.Context, userID string) ([]IssuedCookie, bool) {
+//
+// 返回值：(cookies, casOK, credRejected)。credRejected=true 表示失败原因是**学校
+// 认证凭据被拒**（不是网关票问题）——调用方据此区分「需重新登录学校认证」。
+func (s *Service) webvpnCookiesForClient(ctx context.Context, userID string) ([]IssuedCookie, bool, bool) {
 	ticket, err := s.webvpnTicketOf(ctx, userID)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	cookies := []IssuedCookie{{Name: gatewayTicketCookieName, Value: ticket}}
 	if err := s.establishWebVPNSession(ctx, userID, ticket); err != nil {
 		// 错误文本可能带凭据前缀：只记审计结果，绝不写进响应/日志。
+		if errors.Is(err, ErrCredentialRejected) {
+			s.audit(ctx, userID, "cache_miss", "vpn_credential_rejected", string(school.TargetWebvpn))
+			return cookies, false, true
+		}
 		s.audit(ctx, userID, "cache_miss", "vpn_cas_failed", string(school.TargetWebvpn))
-		return cookies, false
+		return cookies, false, false
 	}
 	s.audit(ctx, userID, "cache_miss", "vpn_cas_ready", string(school.TargetWebvpn))
-	return cookies, true
+	return cookies, true, false
 }
 
 // webvpnTicketOnly 只取网关票，**不建立 CAS 会话**。
@@ -119,7 +126,11 @@ func (s *Service) SubmitWebVPNTicket(ctx context.Context, userID, ticket string)
 	// 预热失败不回滚保管：票本身有效（公开页可用），只是需登录页暂时拿不到，
 	// 记审计让调用方知道。错误文本可能带凭据前缀，绝不写进响应/日志。
 	if err := s.establishWebVPNSession(ctx, userID, ticket); err != nil {
-		s.audit(ctx, userID, "webvpn_ticket", "cas_failed", string(school.TargetWebvpn))
+		if errors.Is(err, ErrCredentialRejected) {
+			s.audit(ctx, userID, "webvpn_ticket", "credential_rejected", string(school.TargetWebvpn))
+		} else {
+			s.audit(ctx, userID, "webvpn_ticket", "cas_failed", string(school.TargetWebvpn))
+		}
 	} else {
 		s.audit(ctx, userID, "webvpn_ticket", "cas_ready", string(school.TargetWebvpn))
 	}
@@ -268,6 +279,10 @@ func (s *Service) FetchViaWebVPN(ctx context.Context, userID string, dt DataType
 	// 这一步是幂等的：重复做只是刷新网关侧状态，无害。
 	// 教务会话绑在网关票上，客户端零 cookie；建完再打需登录页才不会返回登录壳。
 	if err := s.establishWebVPNSession(ctx, userID, ticket); err != nil {
+		if errors.Is(err, ErrCredentialRejected) {
+			s.audit(ctx, userID, "fetch_webvpn", "credential_rejected", string(school.TargetWebvpn))
+			return FetchResult{}, err
+		}
 		s.audit(ctx, userID, "fetch_webvpn", "cas_failed", string(school.TargetWebvpn))
 		return FetchResult{}, err
 	}
@@ -401,6 +416,10 @@ func (s *Service) establishWebVPNSession(ctx context.Context, userID, ticket str
 	st, err := s.jiaowuST.IssueJiaowuST(ctx, userID)
 	if err != nil {
 		// 错误文本可能带凭据前缀：只记审计结果，绝不把 err 写进响应/日志。
+		if errors.Is(err, ErrCredentialRejected) {
+			s.audit(ctx, userID, "webvpn_cas", "credential_rejected", string(school.TargetWebvpn))
+			return fmt.Errorf("jiaowu: 换教务 st 失败：%w", ErrCredentialRejected)
+		}
 		s.audit(ctx, userID, "webvpn_cas", "st_failed", string(school.TargetWebvpn))
 		return fmt.Errorf("jiaowu: 换教务 st 失败")
 	}

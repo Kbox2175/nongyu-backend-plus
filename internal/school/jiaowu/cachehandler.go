@@ -79,6 +79,13 @@ type cacheMissResponse struct {
 // sessionStateUnavailable 表示需要票但没拿到（未接 issuer、无 tgt、无网关票）。
 const sessionStateUnavailable = "unavailable"
 
+// sessionStateCredentialRejected 表示学校侧**明确拒绝**了服务端保管的学校认证凭据
+// （go-admin-tgt 已失效）：用户必须重新登录学校统一身份认证，重试无用。
+//
+// 与 unavailable 的区别是「重试无用」——它来自 schoolauth.ErrCredentialRejected
+// （经装配层桥翻译成 jiaowu.ErrCredentialRejected），是可行动信号而非临时失败。
+const sessionStateCredentialRejected = "credential_rejected"
+
 // dataTypeFromPath 从 URL 取并校验 dataType。
 //
 // 只认受控词表里的 15 个名字（#41）。未知名直接 400，绝不把用户输入当缓存键的一段拼进去。
@@ -290,13 +297,21 @@ func (s *Service) cacheMiss(ctx context.Context, userID string, dt DataType, dec
 			resp.Cookies = ticketCookies
 			return resp
 		}
-		cookies, casOK := s.webvpnCookiesForClient(ctx, userID)
+		cookies, casOK, credRejected := s.webvpnCookiesForClient(ctx, userID)
 		if len(cookies) == 0 {
 			s.audit(ctx, userID, "cache_miss", "vpn_ticket_missing", string(school.TargetWebvpn))
 			return resp // session=unavailable, cookies=[]
 		}
 		resp.Cookies = cookies
 		if !casOK {
+			if credRejected {
+				// 学校认证凭据被拒（不是网关票的问题）：同样不下发地址——
+				// 没有教务会话的编码地址打过去只会拿到登录壳/302。
+				resp.Session = sessionStateCredentialRejected
+				resp.Address = ""
+				resp.Method = ""
+				return resp
+			}
 			// 票在但会话没建上：地址与票仍给出，session 标 unavailable。
 			return resp
 		}
@@ -320,6 +335,17 @@ func (s *Service) cacheMiss(ctx context.Context, userID string, dt DataType, dec
 		// 换票失败（常见原因：没保管 tgt）时把配额退回去——
 		// 这次实际上没有对教务造成任何负载，不该占用用户的额度。
 		s.refundOutbound(userID)
+		if errors.Is(err, ErrCredentialRejected) {
+			// 学校侧已判保管凭据失效：这是可行动的「需重新登录学校认证」，
+			// 不是可重试的临时失败。**不再下发直连地址**——没有 cookie 的地址
+			// 打过去只会拿到 302（2026-12-17 排查的 302 路径），把「要重登」
+			// 伪装成「不是课表页」。
+			resp.Session = sessionStateCredentialRejected
+			resp.Address = ""
+			resp.Method = ""
+			s.audit(ctx, userID, "cache_miss", "credential_rejected", string(school.TargetJiaowu))
+			return resp
+		}
 		s.audit(ctx, userID, "cache_miss", "session_unavailable", string(school.TargetJiaowu))
 		return resp
 	}
