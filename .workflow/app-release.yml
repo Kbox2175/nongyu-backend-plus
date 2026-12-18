@@ -1,0 +1,39 @@
+version: '1.0'
+name: release-app
+displayName: 上传安卓客户端发布
+
+# 由客户端仓库的 GitHub Release 流水线在发布 tag 后推送 deploy-app-* 标签触发。
+# 在服务器侧从 Gitee 客户端仓库的 release-assets 分支取 APK，
+# 登记到本机后端并生成最近 K 个旧版本的增量补丁（见客户端 deploy/gitee_release.py）。
+triggers:
+  push:
+    tags:
+      prefix:
+        - deploy-app-
+
+strategy:
+  blocking: true
+  stepTimeout: 30
+
+stages:
+  - stage:
+      name: release
+      displayName: 上传客户端发布
+      strategy: naturally
+      trigger: auto
+    steps:
+      - step: shell@agent
+        name: release_app
+        displayName: 上传 APK 并生成增量补丁
+        schedulerType: POOL
+        scriptType: SH
+        hostGroupID:
+          ID: nongyu-prod
+          hostID:
+            - 558c6b2b-5dc7-4b12-93b4-f854e47c8ba6
+        script: |
+          set -eu
+          export HOME=/root
+          export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+          curl -fsSL "https://gitee.com/drayee/nongyu-app-plus/raw/master/deploy/gitee_release.py" -o /tmp/gitee_release.py
+          python3 /tmp/gitee_release.py
