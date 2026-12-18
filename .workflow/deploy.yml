@@ -27,6 +27,9 @@ stages:
       - step: shell@agent
         name: build_and_deploy
         displayName: 构建并部署到生产
+        # 随机调度到主机组内可用主机；显式指定 SH 脚本类型。
+        schedulerType: POOL
+        scriptType: SH
         # 需在 Gitee Go「主机管理」中创建同名主机组（标识别 nongyu-prod），
         # 并把生产服务器加入该主机组。
         hostGroupID: nongyu-prod
