@@ -35,5 +35,8 @@ stages:
           set -eu
           export HOME=/root
           export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+          # 与服务器部署流水线共用同一把锁，避免并发操作 /opt/nongyu。
+          exec 9>/var/lock/nongyu-server-job.lock
+          flock -x 9
           curl -fsSL "https://gitee.com/drayee/nongyu-app-plus/raw/master/deploy/gitee_release.py" -o /tmp/gitee_release.py
           python3 /tmp/gitee_release.py

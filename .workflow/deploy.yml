@@ -52,6 +52,11 @@ stages:
           export CGO_ENABLED=0
           export GOMAXPROCS=2
 
+          # 跨流水线互斥：本机同时只有一把服务器级锁（deploy 与客户端发布共用），
+          # 避免两个 Gitee Go 流水线同时操作 /opt/nongyu/src 或 goroutine 资源。
+          exec 9>/var/lock/nongyu-server-job.lock
+          flock -x 9
+
           # 服务器上没有 Go 时先安装（一次性）。
           if [ ! -x /usr/local/go/bin/go ]; then
             echo "[deploy] 安装 Go 1.26.0 ..."

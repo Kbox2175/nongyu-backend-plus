@@ -48,6 +48,10 @@ GitHub 的 `main` push 会同步一份到 Gitee；但 Gitee 的镜像同步**不
 
 > 标签触发产生的构建在 Gitee Go 构建历史里按标签 ref 展示（不是 main 分支视图），
 > 流水线脚本始终 `git clone main`，所以部署的是 main 上的同一提交。
+> 两条服务器流水线（`.workflow/deploy.yml` 与 `.workflow/app-release.yml`）
+> 在脚本开头都用 `flock -x /var/lock/nongyu-server-job.lock` 串行化——
+> Gitee Go 的 `blocking: true` 只保证单条流水线内串行，跨流水线并发会同时操作
+> `/opt/nongyu/src` 导致 `git clone` exit 128。
 > GitHub Actions 需要仓库 Secrets：`GITEE_USER`（Gitee 用户名 `drayee`）和
 > `GITEE_PASS`（Gitee 登录密码/推送凭据；不要写进仓库或日志）。
 
