@@ -311,6 +311,14 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
 | --- | --- |
 | `GITEE_USER` / `GITEE_PASS` | 推 `release-assets` 分支、推 `deploy-app-*` 标签到 Gitee |
 | `GOOGLE_SERVICES_JSON_B64` | Firebase `app/google-services.json`（不入库）的 base64 |
+| `RELEASE_KEYSTORE_B64` / `RELEASE_KEYSTORE_PASSWORD` / `RELEASE_KEY_ALIAS` / `RELEASE_KEY_PASSWORD` | 固定发布签名 keystore（release.yml 构建时解码并签名；缺失会直接失败） |
+
+> **签名必须固定**：Android 更新安装要求新包与已安装包证书指纹一致。此前 `release` 直接用
+> `signingConfigs.getByName("debug")`，GitHub runner 每次生成的 debug keystore 都不同，
+> 导致 0.0.85 的 GitHub Actions 构建证书（`391BAFEA...`）与 0.0.83/更早版本
+> （`5A7EA1FF...`）不同，安装时提示「签名不一致」。现已改为 CI 从 Secrets 注入固定 keystore，
+> 当前沿用证书 `SHA256=5A7EA1FF88548BECBA5AAF42EDC73D5A4E44E8613D4377EE3599DD8B385AD96B`
+> 与 0.0.83 及更早版本一致；0.0.85 已用该证书重签替换。
 
 注意：
 
