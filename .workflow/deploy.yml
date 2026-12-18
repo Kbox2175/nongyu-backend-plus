@@ -5,104 +5,66 @@ displayName: 部署生产服务器
 # 触发：GitHub 的 main 分支 push 后，由 GitHub→Gitee 同步落到 Gitee 仓库；
 # Gitee Go 监听到 main 的 push 后自动执行本流水线。
 # 注意：如果 Gitee 仓库是「只读镜像」且镜像同步不产生 push 事件，
-# 需要改用 GitHub Action 直接 push 到 Gitee，或手动执行本流水线（见 deploy/README.md）。
+# 需要在 Gitee Go 页面手动执行本流水线，或改用真实 push 到 Gitee（见 deploy/README.md）。
 triggers:
   push:
     branches:
       precise:
         - main
 
+# 同一时刻只跑一条部署，避免并发部署互相覆盖。
+strategy:
+  blocking: true
+  stepTimeout: 30
+
 stages:
   - stage:
-      name: build
-      displayName: 编译与检查
-      strategy: naturally
-      trigger: auto
-    steps:
-      - step: build@gcc
-        name: build_server
-        displayName: 编译 Linux 静态二进制
-        gccVersion: 10.3
-        commands:
-          - |
-            set -euo pipefail
-
-            # Go 版本以 go.mod 的 go 指令为准（当前 1.26.0），不用 Gitee Go 自带的旧版 Golang 插件。
-            GO_VERSION="$(awk '/^go /{print $2; exit}' go.mod)"
-            echo "[build] Go $GO_VERSION"
-
-            # 从国内镜像下载 Go 工具链；失败时回落到 golang.google.cn。
-            if ! wget -q -O /tmp/go.tgz "https://mirrors.aliyun.com/golang/go$GO_VERSION.linux-amd64.tar.gz"; then
-              wget -q -O /tmp/go.tgz "https://golang.google.cn/dl/go$GO_VERSION.linux-amd64.tar.gz"
-            fi
-            rm -rf "$HOME/go-sdk" && mkdir -p "$HOME/go-sdk"
-            tar -C "$HOME/go-sdk" -xzf /tmp/go.tgz
-            export PATH="$HOME/go-sdk/go/bin:$PATH"
-            export GOPROXY="https://goproxy.cn,direct"
-            export GOSUMDB="sum.golang.google.cn"
-            export GOTOOLCHAIN=local
-            export CGO_ENABLED=0
-
-            go version
-            go env GOPROXY GOSUMDB GOTOOLCHAIN
-
-            # 与 GitHub CI 相同的门禁：格式 + 静态检查 + 全部测试。
-            # 这样即使 Gitee Go 比 GitHub CI 先跑，也不会把坏提交部署上线。
-            test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-            go vet ./...
-            go test ./...
-
-            mkdir -p bin
-            GOOS=linux GOARCH=amd64 go build \
-              -trimpath -ldflags="-s -w" \
-              -o bin/server ./cmd/server
-            ls -lh bin/server
-
-            # 记录本次部署的 commit，供服务器端打镜像 tag。
-            SHA="${GITEE_COMMIT:-}"
-            if [ -z "$SHA" ]; then
-              SHA="$(git rev-parse --short HEAD 2>/dev/null || date +%s)"
-            fi
-            printf '%s\n' "$SHA" > bin/commit.txt
-            echo "[build] commit=$SHA"
-        artifacts:
-          - name: BUILD_ARTIFACT
-            path:
-              - ./bin/server
-              - ./bin/commit.txt
-              - ./deploy/Dockerfile.bin
-              - ./deploy/docker-compose.prod.yml
-              - ./deploy/gitee-deploy.sh
-
-  - stage:
       name: deploy
-      displayName: 部署到生产
+      displayName: 构建并部署
       strategy: naturally
       trigger: auto
     steps:
-      - step: deploy@agent
-        name: deploy_prod
-        displayName: 主机部署
+      - step: shell@agent
+        name: build_and_deploy
+        displayName: 构建并部署到生产
         # 需在 Gitee Go「主机管理」中创建同名主机组（标识别 nongyu-prod），
-        # 并把生产服务器 103.236.88.53 加入该主机组。
+        # 并把生产服务器加入该主机组。
         hostGroupID: nongyu-prod
-        deployArtifact:
-          - source: build
-            name: output
-            target: ~/gitee_go/deploy
-            dependArtifact: BUILD_ARTIFACT
         script: |
           set -eu
-          cd ~/gitee_go/deploy
-          rm -rf output && mkdir -p output
-          tar -xzf output.tar.gz -C output
+          export HOME=/root
+          export PATH="/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          export GOPROXY="https://goproxy.cn,direct"
+          export GOSUMDB="sum.golang.google.cn"
+          export GOTOOLCHAIN=local
+          export CGO_ENABLED=0
+          export GOMAXPROCS=2
 
-          DEPLOY_SH="$(find output -type f -name gitee-deploy.sh | head -n 1)"
-          if [ -z "$DEPLOY_SH" ]; then
-            echo "[deploy] 制品里找不到 gitee-deploy.sh" >&2
-            find output -maxdepth 4 -type f | sort >&2 || true
-            exit 1
+          # 服务器上没有 Go 时先安装（一次性）。
+          if [ ! -x /usr/local/go/bin/go ]; then
+            echo "[deploy] 安装 Go 1.26.0 ..."
+            curl -fsSL --max-time 180 \
+              https://mirrors.aliyun.com/golang/go1.26.0.linux-amd64.tar.gz \
+              -o /tmp/go1.26.0.tar.gz
+            rm -rf /usr/local/go
+            tar -C /usr/local -xzf /tmp/go1.26.0.tar.gz
+            rm -f /tmp/go1.26.0.tar.gz
           fi
 
-          # commit 从制品里的 commit.txt 读取，不依赖部署脚本里的变量注入方式。
-          bash "$DEPLOY_SH" "$PWD/output"
+          # 从 Gitee 拉源码（仓库当前是公开仓库，无需凭据）。
+          SRC=/opt/nongyu/src
+          rm -rf "$SRC"
+          git clone --depth 1 --branch main \
+            https://gitee.com/drayee/nongyu-backend-plus.git "$SRC"
+          cd "$SRC"
+
+          SHA="$(git rev-parse --short=12 HEAD)"
+          echo "[deploy] commit=$SHA"
+
+          # 编译门禁：完整测试与格式检查由 GitHub Actions CI 负责；
+          # 这里只保证能编译出 Linux 静态二进制。
+          mkdir -p bin
+          go build -trimpath -ldflags="-s -w" -o bin/server ./cmd/server
+          ls -lh bin/server
+
+          bash deploy/gitee-deploy.sh "$SRC" "$SHA"

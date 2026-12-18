@@ -16,14 +16,11 @@ GitHub 的 `main` push 会同步一份到 Gitee；Gitee Go 监听 Gitee 仓库 `
 本地 push GitHub main
   ├─ GitHub Actions ci.yml：make check（编译/格式/测试验证）
   └─ GitHub → Gitee 同步
-        └─ Gitee Go .workflow/deploy.yml（push main 自动触发）
-              ├─ 阶段 build（Gitee 云端 build@gcc）
-              │    下载 Go（版本读 go.mod，当前 1.26.0）
-              │    gofmt 检查 + go vet + go test（部署前门禁）
-              │    CGO_ENABLED=0 交叉编译 Linux 二进制 bin/server
-              │    产出制品：server / commit.txt / Dockerfile.bin / compose / gitee-deploy.sh
-              └─ 阶段 deploy（deploy@agent，主机组 nongyu-prod = 生产服务器）
-                   下载制品到 ~/gitee_go/deploy
+        └─ Gitee Go .workflow/deploy.yml（push main 自动触发，blocking 串行）
+              └─ shell@agent（主机组 nongyu-prod = 生产服务器）
+                   安装/使用服务器上的 Go 1.26（/usr/local/go）
+                   git clone Gitee main 源码到 /opt/nongyu/src
+                   go build 出 Linux 静态二进制（编译门禁）
                    执行 deploy/gitee-deploy.sh：
                      服务器本地 docker build 新镜像 nongyu-backend:<commit>
                      记录当前容器镜像 ID 作为回滚点
@@ -36,14 +33,19 @@ GitHub 的 `main` push 会同步一份到 Gitee；Gitee Go 监听 Gitee 仓库 `
 **为什么部署不放 GitHub Actions**：实测（2026-11-19）GitHub runner 出口 IP（境外）
 到服务器 `103.236.88.53` 的所有端口全超时；服务器安全组全开放、runner 到
 `1.1.1.1`/`github.com` 正常，是境外到该 IP 的国际路由不通，非配置问题。
-Gitee Go 的构建节点和主机 agent 都在境内，不存在这条路由问题。
+Gitee Go 的主机 agent 在境内服务器上执行，不存在这条路由问题。
 
-**为什么服务器本地构建镜像，而不是推私有 registry**：
-- 私有 registry 是 HTTP + basic auth，Gitee Go 的 `build@docker` 插件推送 HTTP registry 需要额外
-  insecure 配置，可靠性不确定；
-- 服务器本来就有运行镜像所用的基镜像 `gcr.io/distroless/static-debian12:nonroot`，本地
-  `docker build` 不需要联网拉任何镜像；
-- 少一个 registry 依赖，部署链路更短。
+**为什么在服务器上构建，而不是 Gitee 云端构建 / 推私有 registry**：
+- 实测 Gitee Go 的 `build@gcc` 云端构建任务在当前账号上会长时间卡在「代码克隆」之后不进入
+  任务执行（2026-12-18 手动两次均如此），而自带 `build@golang` 只支持到 Go 1.24，
+  项目需要 Go 1.26；
+- 私有 registry 是 HTTP + basic auth，`build@docker` 推送 HTTP registry 需要额外 insecure 配置；
+- 服务器已安装 Go 1.26.0（`/usr/local/go`）且本来就有运行镜像所需的 distroless 文件系统，
+  服务器本地 `docker build` 不需要联网拉任何镜像，链路最短、最可控；
+- 代价是构建会占用生产服务器 CPU/内存，因此流水线设为 `blocking: true`（同一时刻只跑一条）。
+
+> 当前 Gitee 仓库是公开仓库，所以流水线里 `git clone` 不需要凭据；如果以后改为私有仓库，
+> 需要在 Gitee Go 里配置凭据或改用部署公钥，不能再用匿名 clone。
 
 旧的「本地构建 → 私有 registry → 服务器拉取」流程（`deploy/push.sh` + `deploy/deploy.sh`）
 **保留为应急兜底**，见文末「备用：本地推送」。
@@ -77,7 +79,33 @@ Gitee Go 的构建节点和主机 agent 都在境内，不存在这条路由问�
 > 主机组标识别必须与 `.workflow/deploy.yml` 里的 `hostGroupID: nongyu-prod` 一致；
 > 想用别的名字就同时改 YAML。
 
-### 3. 服务器前置检查（一次性）
+### 3. 服务器前置检查（已完成，仅备查）
+
+当前服务器已经完成：
+- 安装 Go 1.26.0 到 `/usr/local/go`（流水线脚本里也有缺失时自动安装的兜底）；
+- 本地重建了基镜像 `gcr.io/distroless/static-debian12:nonroot`（733kB，从当前运行镜像的
+  rootfs 去掉 `/app/server` 后 `docker import` 而来，见下方命令）；
+- Gitee Go agent 已安装到 `/opt/gitee-go-runner`，并用 systemd 常驻：
+  `/etc/systemd/system/gitee-go-runner.service`（`Environment=HOME=/root` 必须设置，
+  否则 agent 会 panic: `$HOME is not defined`）；
+- 主机组 `nongyu-prod`（名称「农屿生产服务器」，授权仓库 `drayee/nongyu-backend-plus`）
+  已创建，服务器主机在线。
+
+重建基镜像的命令（仅当 `gcr.io/distroless/static-debian12:nonroot` 在服务器上丢失时需要）：
+
+```bash
+docker create --name tmp-base nongyu-backend:latest
+docker export tmp-base -o /tmp/nongyu-base-rootfs.tar
+docker rm tmp-base
+tar --delete -f /tmp/nongyu-base-rootfs.tar app/server
+docker import \
+  --change 'WORKDIR /app' \
+  --change 'USER nonroot:nonroot' \
+  --change 'EXPOSE 8080' \
+  --change 'ENTRYPOINT ["/app/server"]' \
+  /tmp/nongyu-base-rootfs.tar gcr.io/distroless/static-debian12:nonroot
+rm -f /tmp/nongyu-base-rootfs.tar
+```
 
 在服务器上确认：
 
@@ -95,13 +123,10 @@ ls -l /opt/nongyu/.env /opt/nongyu/docker-compose.prod.yml
 # 4) 当前服务健康（宿主机映射端口 3000，不是容器内 8080）
 curl -fsS http://127.0.0.1:3000/healthz
 
-# 5) 服务器到 Gitee agent 的出网（agent 安装后验证）
-#    具体进程名以 Gitee 安装命令为准，常见可用 ps -ef | grep -i gitee 查看
+# 5) Go 工具链与 Gitee Go agent
+/usr/local/go/bin/go version
+systemctl is-active gitee-go-runner.service
 ```
-
-如果 `base image` 不存在，需要先离线导入（服务器拉不到外部镜像源）：
-在能拉到该镜像的机器上 `docker pull gcr.io/distroless/static-debian12:nonroot`，
-`docker save` 成 tar 传到服务器，再 `docker load -i <tar>`。
 
 ### 4. 首次验证
 
