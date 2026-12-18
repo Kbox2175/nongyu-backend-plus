@@ -11,6 +11,11 @@ triggers:
     branches:
       precise:
         - main
+    # GitHub Action 在 Gitee 镜像同步完成后推送 deploy-<sha> 标签，
+    # 用真实 push 事件触发本流水线（镜像同步本身不会触发 Gitee Go）。
+    tags:
+      prefix:
+        - deploy-
 
 # 同一时刻只跑一条部署，避免并发部署互相覆盖。
 strategy:
