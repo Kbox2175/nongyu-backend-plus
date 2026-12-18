@@ -8,15 +8,18 @@
 | GitHub Actions | `.github/workflows/ci.yml` | 只做 `make check`：静态检查 + 格式 + 全部测试，验证能否编译 / 是否有错误 |
 | Gitee Go | `.workflow/deploy.yml` | 境内云端编译 + 下发制品到生产服务器 + 服务器本地重建 + 探活回滚 |
 
-GitHub 的 `main` push 会同步一份到 Gitee；Gitee Go 监听 Gitee 仓库 `main` 的 push，自动执行部署流水线。
+GitHub 的 `main` push 会同步一份到 Gitee；但 Gitee 的镜像同步**不会产生 Gitee Go 的 push 事件**，
+所以 GitHub Actions 在 `make check` 通过后，会等 Gitee 镜像同步到本次提交，再推送一个
+`deploy-<sha>-<run>` 标签到 Gitee，用真实 push 事件触发 Gitee Go 流水线。
 
 ## 架构
 
 ```
 本地 push GitHub main
   ├─ GitHub Actions ci.yml：make check（编译/格式/测试验证）
-  └─ GitHub → Gitee 同步
-        └─ Gitee Go .workflow/deploy.yml（push main 自动触发，blocking 串行）
+  │     └─ 通过后：等待 Gitee main 同步到本次提交 → 推送 deploy-<sha>-<run> 标签到 Gitee
+  └─ GitHub → Gitee 镜像同步（自动）
+        └─ Gitee Go .workflow/deploy.yml（push main 或 deploy-* 标签自动触发，blocking 串行）
               └─ shell@agent（主机组 nongyu-prod = 生产服务器）
                    安装/使用服务器上的 Go 1.26（/usr/local/go）
                    git clone Gitee main 源码到 /opt/nongyu/src
@@ -27,6 +30,11 @@ GitHub 的 `main` push 会同步一份到 Gitee；Gitee Go 监听 Gitee 仓库 `
                      tag 新镜像为 latest → compose 只重建 server
                      轮询 http://127.0.0.1:3000/healthz，失败自动回滚
 ```
+
+> 标签触发产生的构建在 Gitee Go 构建历史里按标签 ref 展示（不是 main 分支视图），
+> 流水线脚本始终 `git clone main`，所以部署的是 main 上的同一提交。
+> GitHub Actions 需要仓库 Secrets：`GITEE_USER`（Gitee 用户名 `drayee`）和
+> `GITEE_PASS`（Gitee 登录密码/推送凭据；不要写进仓库或日志）。
 
 依赖（postgres18/redis7/minio）在服务器初始化时一次性备好，日常部署不碰。
 
