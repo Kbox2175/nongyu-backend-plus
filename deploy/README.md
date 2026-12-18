@@ -7,6 +7,21 @@
 | --- | --- | --- |
 | GitHub Actions | `.github/workflows/ci.yml` | `make check`（静态检查 + 格式 + 全部测试）验证编译/错误；通过后在 main 上推送 `deploy-*` 标签触发 Gitee Go |
 | Gitee Go | `.workflow/deploy.yml` | 服务器侧（shell@agent）编译二进制 + 服务器本地重建镜像 + 探活回滚 |
+| GitHub Actions（客户端仓库） | `nongyu-app-plus/.github/workflows/ci.yml`、`release.yml` | 客户端单测 + Release 构建；`v*` 标签发布时建 GitHub Release、推 Gitee `release-assets` 分支并触发服务端发布 |
+| Gitee Go（本仓库） | `.workflow/app-release.yml` | 服务器侧把 `release-assets` 的 APK 登记进应用发布域，并用 hdiffz 生成增量补丁 |
+
+客户端发版链（详见文末「客户端自动发布」）：
+
+```
+客户端 push tag v<versionName>
+  ├─ GitHub Actions release.yml：单测 + assembleUserRelease → GitHub Release
+  ├─ 推 release-assets 分支到 Gitee 客户端仓库（APK + release.json）
+  └─ 推 deploy-app-<versionName>-<run> 标签到本仓库 Gitee
+        └─ Gitee Go .workflow/app-release.yml（主机组 nongyu-prod 服务器执行）
+              └─ 拉 release-assets → POST /admin/releases 登记整包
+                    → hdiffz 对最近 K=10 个旧版本生成补丁（hpatchz 回放校验）
+                    → POST /admin/releases/{to}/patches 上传补丁
+```
 
 GitHub 的 `main` push 会同步一份到 Gitee；但 Gitee 的镜像同步**不会产生 Gitee Go 的 push 事件**，
 所以 GitHub Actions 在 `make check` 通过后，会等 Gitee 镜像同步到本次提交，再推送一个
@@ -94,6 +109,12 @@ Gitee Go 自动构建 → 服务器更新镜像健康）。
 
 当前服务器已经完成：
 - 安装 Go 1.26.0 到 `/usr/local/go`（流水线脚本里也有缺失时自动安装的兜底）；
+- 安装 HDiffPatch 命令行工具到 `/usr/local/bin/hdiffz`、`/usr/local/bin/hpatchz`
+  （v5.1.3；服务器无法访问 GitHub，二进制由本地下载后 scp 上传）；
+- 客户端自动发布用的 Gitee Go 流水线在本仓库的 `.workflow/app-release.yml`；
+  客户端仓库只走 GitHub Actions，不依赖客户端仓库开通 Gitee Go；
+- `/opt/nongyu/apk-cache/` 缓存最近版本 APK（供服务端 hdiffz 生成补丁；缺失时脚本会从
+  MinIO 回填）；`/opt/nongyu/client-release-assets/` 为每次拉取的 `release-assets` 临时目录；
 - 本地重建了基镜像 `gcr.io/distroless/static-debian12:nonroot`（733kB，从当前运行镜像的
   rootfs 去掉 `/app/server` 后 `docker import` 而来，见下方命令）；
 - Gitee Go agent 已安装到 `/opt/gitee-go-runner`，并用 systemd 常驻：
@@ -167,7 +188,8 @@ git push origin main
   通过后编译二进制并下发到服务器；
 - 服务器本地构建 `nongyu-backend:<commit>`，重建 `server` 容器并探活，失败自动回滚。
 
-> 部署后仍必须执行「同步客户端版本」（见文末章节），该步骤不会自动完成。
+> 客户端版本同步见文末「客户端自动发布」：推送客户端 `v<versionName>` 标签即自动登记整包并生成增量补丁；
+> 只有客户端仓库还没加 workflow 或流水线失败时才需要按旧流程手工补录。
 
 ### 回滚与排查
 
@@ -258,13 +280,48 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
   `APP_SIGNING_KEYS` 必填、`HTTP_ENFORCE` 不得关。
 - 当前 `APP_SIGNING_KEYS` 是开发内置值，正式发版前必须换生产密钥并做 kid 轮换。
 
-## 同步客户端版本（每次部署后必做）
+## 客户端自动发布（2026-12-18 起）
 
-**客户端发版不会自动同步到服务器。** 客户端每发一版会在
-`NongyuSystem/nongyu-app-plus` 的 GitHub Release 上挂 `app-user-release.apk`
-（tag `v<versionName>`），而服务器「应用发布」域的 `app_releases` 表 + MinIO 包体
-**不会自动获得**这些版本——不补录，客户端检查更新永远看到旧版本。
-**Gitee Go 自动部署只更新后端 server，不会同步客户端版本，这一步仍需人工做。**
+**客户端 `v<versionName>` 标签推送后自动发布，不再需要每次部署后手工补录。**
+链路（客户端仓库 `NongyuSystem/nongyu-app-plus`）：
+
+1. `.github/workflows/ci.yml`：push `master` / PR 跑 `testUserDebugUnitTest` + `assembleUserRelease`；
+2. `.github/workflows/release.yml`：push tag `v*` 或手动 `workflow_dispatch` 触发；
+   - 校验 tag 与 `app/build.gradle.kts` 的 `versionName` 一致；
+   - 跑单测 + 构建 `app-user-release.apk`；
+   - 创建/更新 GitHub Release 并上传 `app-user-release.apk`；
+   - 把 APK + `release.json` 推送到客户端 Gitee 仓库的 `release-assets` 分支；
+   - 推 `deploy-app-<versionName>-<run>` 标签到本仓库 Gitee 触发服务端发布；
+3. 本仓库 `.workflow/app-release.yml`（Gitee Go，主机组 `nongyu-prod` = 生产服务器）：
+   - 拉 `release-assets`，校验 `sha256` / `size`；
+   - 用服务器 `.env` 的 `AUTH_KEY` 临时签发 admin 会话（写入 `sessions`，用完即删）；
+   - `POST /admin/releases` 登记整包；
+   - 对最近 K=10 个旧版本（按 `versionCode` 降序）用 `/usr/local/bin/hdiffz` 生成补丁，
+     体积 ≥65% 整包的跳过；用 `/usr/local/bin/hpatchz` 回放校验后
+     `POST /admin/releases/{to}/patches` 上传；
+   - 缓存 APK 到 `/opt/nongyu/apk-cache/`，旧缓存缺失时从 MinIO 回填。
+
+客户端仓库需要在 GitHub 配置的 Secrets：
+
+| Secret | 用途 |
+| --- | --- |
+| `GITEE_USER` / `GITEE_PASS` | 推 `release-assets` 分支、推 `deploy-app-*` 标签到 Gitee |
+| `GOOGLE_SERVICES_JSON_B64` | Firebase `app/google-services.json`（不入库）的 base64 |
+
+注意：
+
+- 客户端 Gitee 仓库需保持公开（服务端脚本从 `raw/master/deploy/gitee_release.py` 拉脚本、
+  拉 `release-assets` 分支）；如果改私有，需要给流水线配凭据；
+- `release-assets` 分支每次 force-push 覆盖，只保留最新发布物；
+- 同一 `versionCode` 已登记时整包上传返回 409 会跳过，补丁也按 409 幂等跳过，可安全重跑；
+- 增量补丁是**直达最新版**：客户端传 `currentVersionCode`，服务端回最近 K 个版本的补丁信息，
+  客户端先下补丁用 `libhpatchz.so` 合成并校验整包 sha256，失败自动降级全量包。
+
+### 旧手工补录流程（仅兜底）
+
+**若客户端 release workflow 未跑或失败**，仍可手工把 GitHub Release 上的
+`app-user-release.apk`（tag `v<versionName>`）登记到服务器「应用发布」域
+（`app_releases` 表 + MinIO 包体）：
 
 **比对**（服务器现有版本）：
 
