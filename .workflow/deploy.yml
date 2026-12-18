@@ -32,7 +32,11 @@ stages:
         scriptType: SH
         # 需在 Gitee Go「主机管理」中创建同名主机组（标识别 nongyu-prod），
         # 并把生产服务器加入该主机组。
-        hostGroupID: nongyu-prod
+        # hostGroupID 的实际 YAML 结构是对象：ID=主机组标识，hostID=主机 agent 的 uuid。
+        hostGroupID:
+          ID: nongyu-prod
+          hostID:
+            - 558c6b2b-5dc7-4b12-93b4-f854e47c8ba6
         script: |
           set -eu
           export HOME=/root
