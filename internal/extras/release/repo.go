@@ -22,6 +22,12 @@ var ErrReleaseNotFound = errors.New("release: 该 applicationId/versionCode 不�
 // 服务层据此决定是返回「无版本」形状还是 404。
 var ErrNoRelease = errors.New("release: 该应用还没有任何已发布版本")
 
+// ErrPatchExists 表示同一 (applicationId, fromVersionCode, toVersionCode) 补丁已登记。
+var ErrPatchExists = errors.New("release: 该增量补丁已存在")
+
+// ErrPatchNotFound 表示找不到对应版本的增量补丁。
+var ErrPatchNotFound = errors.New("release: 该增量补丁不存在")
+
 // Repo 是应用发布元数据的持久化接缝。
 //
 // 业务域只定义接口，实现放本域的 store/ 子包（内存与 PG 两套），
@@ -47,4 +53,22 @@ type Repo interface {
 	// 顺序是「先删元数据再删对象」：反过来的话元数据还在，但下载已经 404，
 	// 那条记录会变成永远无法交付的死条目。
 	Delete(ctx context.Context, appID string, versionCode int64) error
+
+	// ListRecentBefore 返回 versionCode 严格小于 beforeVersionCode 的最近 limit 条发布（按 versionCode 降序）。
+	ListRecentBefore(ctx context.Context, appID string, beforeVersionCode int64, limit int) ([]*Release, error)
+
+	// CreatePatch 登记一条增量补丁记录；同一版本对已存在时返回 ErrPatchExists。
+	CreatePatch(ctx context.Context, p *ReleasePatch) error
+
+	// GetPatch 查询一条增量补丁；不存在返回 ErrPatchNotFound。
+	GetPatch(ctx context.Context, appID string, fromVersionCode, toVersionCode int64) (*ReleasePatch, error)
+
+	// DeletePatch 删除一条增量补丁元数据并返回被删记录；不存在返回 ErrPatchNotFound。
+	DeletePatch(ctx context.Context, appID string, fromVersionCode, toVersionCode int64) (*ReleasePatch, error)
+
+	// DeletePatchesForVersion 删除所有涉及 versionCode（作为起点或终点）的补丁元数据并返回被删记录。
+	DeletePatchesForVersion(ctx context.Context, appID string, versionCode int64) ([]*ReleasePatch, error)
+
+	// DeletePatchesBeforeTarget 删除所有目标版本低于 toVersionCode 的旧补丁元数据并返回被删记录。
+	DeletePatchesBeforeTarget(ctx context.Context, appID string, toVersionCode int64) ([]*ReleasePatch, error)
 }

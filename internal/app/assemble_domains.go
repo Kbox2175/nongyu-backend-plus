@@ -700,6 +700,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		ObjectStore: objectStore,
 		Clock:       clock,
 		Logger:      logger,
+		Differ:      release.NewHDiffPatchDifferFromEnv(),
 	})
 	release.RegisterSession(engine, releaseSvc)
 	logger.Info("应用发布域已装配：App 侧 3 条只读（最新版本/最新包/指定版本包）")

@@ -33,7 +33,9 @@ type UserIDFunc func(c *gin.Context) (string, bool)
 func RegisterSession(r gin.IRouter, svc *Service) {
 	r.GET(LatestBasePath, latestHandler(svc))
 	r.GET(LatestBasePath+"/pack", latestPackHandler(svc))
+	r.GET(LatestBasePath+"/patch", latestPatchHandler(svc))
 	r.GET(platformBasePath+"/:versionCode/pack", packHandler(svc))
+	r.GET(platformBasePath+"/:versionCode/patches/:fromVersionCode", patchHandler(svc))
 }
 
 // RegisterAdmin 挂载 B 端（管理台）路由。装配层负责 admin scope + 角色门槛。
@@ -47,6 +49,8 @@ func RegisterAdmin(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	}
 	r.POST("/admin/releases", uploadHandler(svc, userIDOf))
 	r.DELETE("/admin/releases/:versionCode", deleteReleaseHandler(svc))
+	r.POST("/admin/releases/:versionCode/patches", uploadPatchHandler(svc))
+	r.DELETE("/admin/releases/:versionCode/patches/:fromVersionCode", deletePatchHandler(svc))
 }
 
 // ---------- 响应形状已移 to view.go ----------
@@ -59,9 +63,14 @@ func RegisterAdmin(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 // 而本仓路由用 gin 的路径参数，点号在路径段里会与「文件扩展名」类路由
 // 语义混淆；同时路径里已经有 :versionCode 这个数字段，再塞一个带点号的段
 // 会让 URL 形状变得难读。query 参数对两者都安全。
-const appIDParam = "applicationId"
+const (
+	appIDParam          = "applicationId"
+	currentVersionParam = "currentVersionCode"
+	fromVersionParam    = "fromVersionCode"
+)
 
-// latestHandler 返回最新版本的元数据。
+// latestHandler 返回最新版本的元数据；若传入 currentVersionCode 且命中有效补丁，
+// 一并返回可选的 patch 对象，未命中则省略 patch 走全量兜底。
 //
 // 没有已发布版本时返回 200 + {"hasRelease": false}，不返回 404：
 // 「尚无版本」是正常态（新应用第一次发布之前），404 会被很多 HTTP 客户端
@@ -69,7 +78,13 @@ const appIDParam = "applicationId"
 func latestHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		appID := c.Query(appIDParam)
-		rec, err := svc.Latest(c.Request.Context(), appID)
+		var currentCode int64
+		if raw := strings.TrimSpace(c.Query(currentVersionParam)); raw != "" {
+			if parsed, perr := strconv.ParseInt(raw, 10, 64); perr == nil && parsed > 0 {
+				currentCode = parsed
+			}
+		}
+		rec, patch, err := svc.LatestWithPatch(c.Request.Context(), appID, currentCode)
 		if err != nil {
 			if errors.Is(err, ErrNoRelease) {
 				c.JSON(http.StatusOK, latestView{HasRelease: false})
@@ -78,7 +93,7 @@ func latestHandler(svc *Service) gin.HandlerFunc {
 			apperr.WriteGin(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, toLatestView(rec))
+		c.JSON(http.StatusOK, toLatestViewWithPatch(rec, patch))
 	}
 }
 
@@ -96,6 +111,77 @@ func latestPackHandler(svc *Service) gin.HandlerFunc {
 		}
 		writePack(c, svc, rec)
 	}
+}
+
+// latestPatchHandler 下载从 fromVersionCode 升级到最新版本的增量补丁。
+func latestPatchHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		fromRaw := strings.TrimSpace(c.Query(fromVersionParam))
+		fromCode, perr := strconv.ParseInt(fromRaw, 10, 64)
+		if perr != nil || fromCode <= 0 {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed,
+				"fromVersionCode 必须是正整数，得到 %q", fromRaw))
+			return
+		}
+		appID := c.Query(appIDParam)
+		latest, err := svc.Latest(c.Request.Context(), appID)
+		if err != nil {
+			if errors.Is(err, ErrNoRelease) {
+				apperr.WriteGin(c, apperr.Errorf(apperr.CodeNotFound, "该应用还没有任何已发布版本"))
+				return
+			}
+			apperr.WriteGin(c, err)
+			return
+		}
+		p, err := svc.GetPatch(c.Request.Context(), appID, fromCode, latest.VersionCode)
+		if err != nil {
+			if errors.Is(err, ErrPatchNotFound) {
+				apperr.WriteGin(c, apperr.Errorf(apperr.CodeNotFound,
+					"应用 %s 从 %d 到 %d 的增量补丁不存在", appID, fromCode, latest.VersionCode))
+				return
+			}
+			apperr.WriteGin(c, err)
+			return
+		}
+		writePatch(c, svc, p)
+	}
+}
+
+// patchHandler 下载指定版本对 (fromVersionCode -> versionCode) 的增量补丁。
+func patchHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		toCode, ok := parsePositiveVersionParam(c, "versionCode")
+		if !ok {
+			return
+		}
+		fromCode, ok := parsePositiveVersionParam(c, "fromVersionCode")
+		if !ok {
+			return
+		}
+		appID := c.Query(appIDParam)
+		p, err := svc.GetPatch(c.Request.Context(), appID, fromCode, toCode)
+		if err != nil {
+			if errors.Is(err, ErrPatchNotFound) {
+				apperr.WriteGin(c, apperr.Errorf(apperr.CodeNotFound,
+					"应用 %s 从 %d 到 %d 的增量补丁不存在", appID, fromCode, toCode))
+				return
+			}
+			apperr.WriteGin(c, err)
+			return
+		}
+		writePatch(c, svc, p)
+	}
+}
+
+func parsePositiveVersionParam(c *gin.Context, name string) (int64, bool) {
+	raw := c.Param(name)
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v <= 0 {
+		apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed,
+			"%s 必须是正整数，得到 %q", name, raw))
+		return 0, false
+	}
+	return v, true
 }
 
 // packHandler 下载指定 versionCode 的安装包。
@@ -142,30 +228,50 @@ func packHandler(svc *Service) gin.HandlerFunc {
 // `io.ReadCloser` 且被皮肤包等域共用，扩接口面代价大于收益。
 // 这里用「跳过 N 字节 + io.CopyN 限长」，对 MinIO 与内存实现都成立。
 func writePack(c *gin.Context, svc *Service, rec *Release) {
-	start, end, partial, satisfiable := parseSingleRange(c.GetHeader("Range"), rec.Size)
+	writeObjectStream(c, rec.Size, ApkContentType,
+		map[string]string{SHA256Header: rec.SHA256},
+		func() (io.ReadCloser, error) { return svc.OpenPack(c.Request.Context(), rec) })
+}
+
+func writePatch(c *gin.Context, svc *Service, p *ReleasePatch) {
+	writeObjectStream(c, p.PatchSize, PatchContentType,
+		map[string]string{
+			PatchSHA256Header:     p.PatchSHA256,
+			TargetAPKSHA256Header: p.TargetAPKSHA256,
+		},
+		func() (io.ReadCloser, error) { return svc.OpenPatch(c.Request.Context(), p) })
+}
+
+func writeObjectStream(
+	c *gin.Context, size int64, contentType string,
+	headers map[string]string, open func() (io.ReadCloser, error),
+) {
+	start, end, partial, satisfiable := parseSingleRange(c.GetHeader("Range"), size)
 
 	c.Header("Accept-Ranges", "bytes")
 
 	if !satisfiable {
 		// 起点越界：按规范回 416 并告知总长，客户端据此重判残片。
-		c.Header("Content-Range", "bytes */"+strconv.FormatInt(rec.Size, 10))
+		c.Header("Content-Range", "bytes */"+strconv.FormatInt(size, 10))
 		c.Status(http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
 
-	rc, err := svc.OpenPack(c.Request.Context(), rec)
+	rc, err := open()
 	if err != nil {
 		apperr.WriteGin(c, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()
 
-	c.Header("Content-Type", ApkContentType)
+	c.Header("Content-Type", contentType)
 	c.Header("Content-Disposition", "attachment")
-	c.Header(SHA256Header, rec.SHA256)
+	for k, v := range headers {
+		c.Header(k, v)
+	}
 
 	if !partial {
-		c.Header("Content-Length", strconv.FormatInt(rec.Size, 10))
+		c.Header("Content-Length", strconv.FormatInt(size, 10))
 		c.Status(http.StatusOK)
 		if _, err := io.Copy(c.Writer, rc); err != nil {
 			// 头已发出，无法改成错误响应；只记录（客户端会因长度不符 + sha256
@@ -189,7 +295,7 @@ func writePack(c *gin.Context, svc *Service, rec *Release) {
 	}
 	length := end - start + 1
 	c.Header("Content-Range", "bytes "+strconv.FormatInt(start, 10)+"-"+
-		strconv.FormatInt(end, 10)+"/"+strconv.FormatInt(rec.Size, 10))
+		strconv.FormatInt(end, 10)+"/"+strconv.FormatInt(size, 10))
 	c.Header("Content-Length", strconv.FormatInt(length, 10))
 	c.Status(http.StatusPartialContent)
 	if _, err := io.CopyN(c.Writer, rc, length); err != nil {
@@ -420,6 +526,108 @@ func deleteReleaseHandler(svc *Service) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "versionCode": code})
+	}
+}
+
+// uploadPatchHandler 管理端上传预生成的增量补丁（multipart：applicationId / fromVersionCode / algorithm / file）。
+func uploadPatchHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		toCode, ok := parsePositiveVersionParam(c, "versionCode")
+		if !ok {
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxPackBytes+(1<<20))
+
+		var (
+			patchBytes []byte
+			appID      string
+			algo       string
+			fromCode   int64
+			haveFrom   bool
+		)
+		mr, err := c.Request.MultipartReader()
+		if err != nil {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed,
+				"请求必须是 multipart/form-data：%v", err))
+			return
+		}
+		for {
+			part, perr := mr.NextPart()
+			if perr != nil {
+				if errors.Is(perr, io.EOF) {
+					break
+				}
+				apperr.WriteGin(c, tooLargeOrValidation(perr))
+				return
+			}
+			switch part.FormName() {
+			case "file":
+				limited := http.MaxBytesReader(c.Writer, part, MaxPackBytes)
+				b, rerr := io.ReadAll(limited)
+				_ = part.Close()
+				if rerr != nil {
+					apperr.WriteGin(c, tooLargeOrValidation(rerr))
+					return
+				}
+				patchBytes = b
+			case "applicationId":
+				appID = readPartString(part)
+			case "algorithm":
+				algo = readPartString(part)
+			case "fromVersionCode":
+				v := readPartString(part)
+				n, cerr := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+				if cerr != nil {
+					apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed,
+						"fromVersionCode 必须是整数，得到 %q", v))
+					return
+				}
+				fromCode, haveFrom = n, true
+			default:
+				_ = part.Close()
+			}
+		}
+
+		if len(patchBytes) == 0 {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "缺少 file 字段或文件为空"))
+			return
+		}
+		if !haveFrom {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "缺少 fromVersionCode 字段"))
+			return
+		}
+
+		p, uerr := svc.UploadPatch(c.Request.Context(), UploadPatchInput{
+			PatchBytes:      patchBytes,
+			AppID:           appID,
+			FromVersionCode: fromCode,
+			ToVersionCode:   toCode,
+			Algorithm:       algo,
+		})
+		if uerr != nil {
+			apperr.WriteGin(c, uerr)
+			return
+		}
+		c.JSON(http.StatusCreated, toPatchView(p))
+	}
+}
+
+// deletePatchHandler 管理端删除指定版本对的增量补丁。
+func deletePatchHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		toCode, ok := parsePositiveVersionParam(c, "versionCode")
+		if !ok {
+			return
+		}
+		fromCode, ok := parsePositiveVersionParam(c, "fromVersionCode")
+		if !ok {
+			return
+		}
+		if err := svc.DeletePatch(c.Request.Context(), c.Query(appIDParam), fromCode, toCode); err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "fromVersionCode": fromCode, "toVersionCode": toCode})
 	}
 }
 

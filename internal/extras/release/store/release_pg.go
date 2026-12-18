@@ -121,3 +121,132 @@ func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
+
+const patchColumns = `id, app_id, from_version_code, to_version_code, algorithm,
+	object_key, patch_sha256, patch_size, target_apk_sha256, created_at`
+
+// ListRecentBefore 实现 release.Repo。
+func (r *ReleasePGRepo) ListRecentBefore(ctx context.Context, appID string, beforeVersionCode int64, limit int) ([]*release.Release, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx, `SELECT `+releaseColumns+`
+		FROM app_releases
+		WHERE app_id = $1 AND version_code < $2
+		ORDER BY version_code DESC
+		LIMIT $3`, appID, beforeVersionCode, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*release.Release
+	for rows.Next() {
+		rec, serr := scanRelease(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// CreatePatch 实现 release.Repo。
+func (r *ReleasePGRepo) CreatePatch(ctx context.Context, p *release.ReleasePatch) error {
+	now := r.nowFn()
+	err := r.pool.QueryRow(ctx, `
+		INSERT INTO app_release_patches (
+			app_id, from_version_code, to_version_code, algorithm,
+			object_key, patch_sha256, patch_size, target_apk_sha256, created_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		RETURNING id, created_at`,
+		p.AppID, p.FromVersionCode, p.ToVersionCode, p.Algorithm,
+		p.ObjectKey, p.PatchSHA256, p.PatchSize, p.TargetAPKSHA256, now,
+	).Scan(&p.ID, &p.CreatedAt)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return release.ErrPatchExists
+		}
+		return err
+	}
+	return nil
+}
+
+// GetPatch 实现 release.Repo。
+func (r *ReleasePGRepo) GetPatch(ctx context.Context, appID string, fromVersionCode, toVersionCode int64) (*release.ReleasePatch, error) {
+	row := r.pool.QueryRow(ctx, `SELECT `+patchColumns+`
+		FROM app_release_patches
+		WHERE app_id = $1 AND from_version_code = $2 AND to_version_code = $3`,
+		appID, fromVersionCode, toVersionCode)
+	p, err := scanPatch(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, release.ErrPatchNotFound
+		}
+		return nil, err
+	}
+	return p, nil
+}
+
+// DeletePatch 实现 release.Repo。
+func (r *ReleasePGRepo) DeletePatch(ctx context.Context, appID string, fromVersionCode, toVersionCode int64) (*release.ReleasePatch, error) {
+	row := r.pool.QueryRow(ctx, `DELETE FROM app_release_patches
+		WHERE app_id = $1 AND from_version_code = $2 AND to_version_code = $3
+		RETURNING `+patchColumns,
+		appID, fromVersionCode, toVersionCode)
+	p, err := scanPatch(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, release.ErrPatchNotFound
+		}
+		return nil, err
+	}
+	return p, nil
+}
+
+// DeletePatchesForVersion 实现 release.Repo。
+func (r *ReleasePGRepo) DeletePatchesForVersion(ctx context.Context, appID string, versionCode int64) ([]*release.ReleasePatch, error) {
+	rows, err := r.pool.Query(ctx, `DELETE FROM app_release_patches
+		WHERE app_id = $1 AND (from_version_code = $2 OR to_version_code = $2)
+		RETURNING `+patchColumns, appID, versionCode)
+	if err != nil {
+		return nil, err
+	}
+	return scanPatchRows(rows)
+}
+
+// DeletePatchesBeforeTarget 实现 release.Repo。
+func (r *ReleasePGRepo) DeletePatchesBeforeTarget(ctx context.Context, appID string, toVersionCode int64) ([]*release.ReleasePatch, error) {
+	rows, err := r.pool.Query(ctx, `DELETE FROM app_release_patches
+		WHERE app_id = $1 AND to_version_code < $2
+		RETURNING `+patchColumns, appID, toVersionCode)
+	if err != nil {
+		return nil, err
+	}
+	return scanPatchRows(rows)
+}
+
+func scanPatch(row pgx.Row) (*release.ReleasePatch, error) {
+	var p release.ReleasePatch
+	err := row.Scan(
+		&p.ID, &p.AppID, &p.FromVersionCode, &p.ToVersionCode, &p.Algorithm,
+		&p.ObjectKey, &p.PatchSHA256, &p.PatchSize, &p.TargetAPKSHA256, &p.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func scanPatchRows(rows pgx.Rows) ([]*release.ReleasePatch, error) {
+	defer rows.Close()
+	var out []*release.ReleasePatch
+	for rows.Next() {
+		p, err := scanPatch(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

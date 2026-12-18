@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -17,10 +18,11 @@ import (
 // 与「最新 = versionCode 最大」两条语义用互斥锁严格执行，避免内存与 PG
 // 行为分叉导致测试假绿。
 type ReleaseMemoryRepo struct {
-	mu    sync.Mutex
-	rows  map[string]*release.Release // 键：appId + "/" + versionCode
-	seq   int64
-	nowFn func() time.Time
+	mu      sync.Mutex
+	rows    map[string]*release.Release      // 键：appId + "/" + versionCode
+	patches map[string]*release.ReleasePatch // 键：appId + "/" + from + "->" + to
+	seq     int64
+	nowFn   func() time.Time
 }
 
 // NewReleaseMemoryRepo 构造内存仓储。nowFn 可为 nil（默认 time.Now）。
@@ -28,7 +30,11 @@ func NewReleaseMemoryRepo(nowFn func() time.Time) *ReleaseMemoryRepo {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &ReleaseMemoryRepo{rows: map[string]*release.Release{}, nowFn: nowFn}
+	return &ReleaseMemoryRepo{
+		rows:    map[string]*release.Release{},
+		patches: map[string]*release.ReleasePatch{},
+		nowFn:   nowFn,
+	}
 }
 
 func refKey(appID string, versionCode int64) string {
@@ -121,4 +127,108 @@ func (r *ReleaseMemoryRepo) Latest(_ context.Context, appID string) (*release.Re
 		return nil, release.ErrNoRelease
 	}
 	return best, nil
+}
+
+func patchRefKey(appID string, fromVersionCode, toVersionCode int64) string {
+	return appID + "/" + itoa(fromVersionCode) + "->" + itoa(toVersionCode)
+}
+
+// ListRecentBefore 实现 release.Repo。
+func (r *ReleaseMemoryRepo) ListRecentBefore(_ context.Context, appID string, beforeVersionCode int64, limit int) ([]*release.Release, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var list []*release.Release
+	for _, rec := range r.rows {
+		if rec.AppID == appID && rec.VersionCode < beforeVersionCode {
+			cp := *rec
+			list = append(list, &cp)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].VersionCode > list[j].VersionCode
+	})
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list, nil
+}
+
+// CreatePatch 实现 release.Repo。
+func (r *ReleaseMemoryRepo) CreatePatch(_ context.Context, p *release.ReleasePatch) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.patches == nil {
+		r.patches = map[string]*release.ReleasePatch{}
+	}
+	key := patchRefKey(p.AppID, p.FromVersionCode, p.ToVersionCode)
+	if _, exists := r.patches[key]; exists {
+		return release.ErrPatchExists
+	}
+	r.seq++
+	cp := *p
+	cp.ID = r.seq
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = r.nowFn()
+	}
+	r.patches[key] = &cp
+	p.ID = cp.ID
+	p.CreatedAt = cp.CreatedAt
+	return nil
+}
+
+// GetPatch 实现 release.Repo。
+func (r *ReleaseMemoryRepo) GetPatch(_ context.Context, appID string, fromVersionCode, toVersionCode int64) (*release.ReleasePatch, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.patches[patchRefKey(appID, fromVersionCode, toVersionCode)]
+	if !ok {
+		return nil, release.ErrPatchNotFound
+	}
+	cp := *p
+	return &cp, nil
+}
+
+// DeletePatch 实现 release.Repo。
+func (r *ReleaseMemoryRepo) DeletePatch(_ context.Context, appID string, fromVersionCode, toVersionCode int64) (*release.ReleasePatch, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := patchRefKey(appID, fromVersionCode, toVersionCode)
+	p, ok := r.patches[key]
+	if !ok {
+		return nil, release.ErrPatchNotFound
+	}
+	cp := *p
+	delete(r.patches, key)
+	return &cp, nil
+}
+
+// DeletePatchesForVersion 实现 release.Repo。
+func (r *ReleaseMemoryRepo) DeletePatchesForVersion(_ context.Context, appID string, versionCode int64) ([]*release.ReleasePatch, error) {
+	return r.deletePatchesWhere(func(p *release.ReleasePatch) bool {
+		return p.AppID == appID && (p.FromVersionCode == versionCode || p.ToVersionCode == versionCode)
+	}), nil
+}
+
+// DeletePatchesBeforeTarget 实现 release.Repo。
+func (r *ReleaseMemoryRepo) DeletePatchesBeforeTarget(_ context.Context, appID string, toVersionCode int64) ([]*release.ReleasePatch, error) {
+	return r.deletePatchesWhere(func(p *release.ReleasePatch) bool {
+		return p.AppID == appID && p.ToVersionCode < toVersionCode
+	}), nil
+}
+
+func (r *ReleaseMemoryRepo) deletePatchesWhere(match func(*release.ReleasePatch) bool) []*release.ReleasePatch {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var deleted []*release.ReleasePatch
+	for k, p := range r.patches {
+		if match(p) {
+			cp := *p
+			deleted = append(deleted, &cp)
+			delete(r.patches, k)
+		}
+	}
+	return deleted
 }

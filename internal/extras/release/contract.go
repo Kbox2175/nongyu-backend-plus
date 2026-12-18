@@ -41,11 +41,30 @@ const (
 	// ApkContentType 是 Android 安装包的标准 MIME 类型。
 	ApkContentType = "application/vnd.android.package-archive"
 
+	// PatchContentType 是增量补丁包的 MIME 类型。
+	PatchContentType = "application/octet-stream"
+
 	// SHA256Header 是下载响应里携带整包 sha256 的头名。
 	//
 	// 它不是「校验包」（本域不校验包内容），只回答「你下到的字节与服务器
 	// 存的是不是同一份」。客户端下完比对即可发现传输截断/篡改。
 	SHA256Header = "X-Nongyu-Apk-Sha256"
+
+	// PatchSHA256Header 是补丁下载响应里携带补丁文件 sha256 的头名。
+	PatchSHA256Header = "X-Nongyu-Patch-Sha256"
+
+	// TargetAPKSHA256Header 是补丁下载响应里携带目标完整 APK sha256 的头名。
+	TargetAPKSHA256Header = "X-Nongyu-Target-Apk-Sha256"
+
+	// PatchAlgorithmHDiffPatch / PatchAlgorithmBsdiff 为支持的二进制差分算法标识。
+	PatchAlgorithmHDiffPatch = "hdiffpatch"
+	PatchAlgorithmBsdiff     = "bsdiff"
+
+	// DefaultRecentPatchCount 是每次发布新版时默认生成直达补丁的最近旧版本数 K。
+	DefaultRecentPatchCount = 10
+
+	// PatchMaxSizePercent 是补丁体积收益阈值百分比：patchSize * 100 >= fullSize * 65 时回退全量。
+	PatchMaxSizePercent int64 = 65
 
 	// MaxPackBytes 是单个安装包的体积上限（300 MiB）。
 	//
@@ -104,6 +123,29 @@ type UploadInput struct {
 	MinSupportedVersionCode int64
 	Changelog               string
 	CreatedBy               string
+}
+
+// ReleasePatch 是一条有向增量补丁记录（fromVersionCode -> toVersionCode）。
+type ReleasePatch struct {
+	ID              int64
+	AppID           string
+	FromVersionCode int64
+	ToVersionCode   int64
+	Algorithm       string
+	ObjectKey       string
+	PatchSHA256     string
+	PatchSize       int64
+	TargetAPKSHA256 string
+	CreatedAt       time.Time
+}
+
+// UploadPatchInput 是管理端直接上传预生成补丁的输入。
+type UploadPatchInput struct {
+	PatchBytes      []byte
+	AppID           string
+	FromVersionCode int64
+	ToVersionCode   int64
+	Algorithm       string
 }
 
 // ValidateApplicationID 判定一个 applicationId 是否可用作对象 key 与 URL 段。
@@ -185,4 +227,37 @@ func DownloadPath(versionCode int64) string {
 // LatestDownloadPath 返回最新版本的下载路径。
 func LatestDownloadPath() string {
 	return LatestBasePath + "/pack"
+}
+
+// PatchObjectKey 生成补丁包在对象存储里的唯一 key。
+func PatchObjectKey(appID string, toVersionCode, fromVersionCode int64, id string) string {
+	return fmt.Sprintf("%s/%s/%d/patches/from-%d/%s.patch", objectKeyPrefix, appID, toVersionCode, fromVersionCode, id)
+}
+
+// DownloadPatchPath 返回指定版本对的增量补丁下载路径（相对本服务，不含 host）。
+func DownloadPatchPath(toVersionCode, fromVersionCode int64) string {
+	return fmt.Sprintf("%s/%d/patches/%d", platformBasePath, toVersionCode, fromVersionCode)
+}
+
+// IsPatchWorthwhile 判断补丁体积是否满足收益阈值（严格小于全量包的 65%）。
+func IsPatchWorthwhile(patchSize, fullSize int64) bool {
+	if patchSize <= 0 || fullSize <= 0 {
+		return false
+	}
+	return patchSize*100 < fullSize*PatchMaxSizePercent
+}
+
+// NormalizePatchAlgorithm 校验并规范化差分算法名称（默认 hdiffpatch）。
+func NormalizePatchAlgorithm(algo string) (string, error) {
+	a := strings.ToLower(strings.TrimSpace(algo))
+	if a == "" {
+		return PatchAlgorithmHDiffPatch, nil
+	}
+	switch a {
+	case PatchAlgorithmHDiffPatch, PatchAlgorithmBsdiff:
+		return a, nil
+	default:
+		return "", apperr.Errorf(apperr.CodeValidationFailed,
+			"algorithm 仅支持 %s 或 %s，得到 %q", PatchAlgorithmHDiffPatch, PatchAlgorithmBsdiff, algo)
+	}
 }

@@ -19,8 +19,20 @@ type latestView struct {
 	Size                    int64  `json:"size,omitempty"`
 	SHA256                  string `json:"sha256,omitempty"`
 	// DownloadURL 只指向本服务，**不是**对象存储地址或预签名 URL。
-	DownloadURL string `json:"downloadUrl,omitempty"`
-	UpdatedAt   string `json:"updatedAt,omitempty"`
+	DownloadURL string     `json:"downloadUrl,omitempty"`
+	UpdatedAt   string     `json:"updatedAt,omitempty"`
+	Patch       *patchView `json:"patch,omitempty"`
+}
+
+// patchView 描述一条可用的增量补丁信息（用于 /latest 响应与管理端上传回执）。
+type patchView struct {
+	Algorithm       string `json:"algorithm"`
+	FromVersionCode int64  `json:"fromVersionCode"`
+	ToVersionCode   int64  `json:"toVersionCode"`
+	Size            int64  `json:"size"`
+	SHA256          string `json:"sha256"`
+	TargetAPKSHA256 string `json:"targetApkSha256"`
+	DownloadURL     string `json:"downloadUrl"`
 }
 
 // releaseView 是上传成功后的响应体（不含对象 key 等内部字段）。
@@ -38,6 +50,10 @@ type releaseView struct {
 }
 
 func toLatestView(rec *Release) latestView {
+	return toLatestViewWithPatch(rec, nil)
+}
+
+func toLatestViewWithPatch(rec *Release, p *ReleasePatch) latestView {
 	return latestView{
 		HasRelease:              true,
 		ApplicationID:           rec.AppID,
@@ -50,6 +66,22 @@ func toLatestView(rec *Release) latestView {
 		SHA256:                  rec.SHA256,
 		DownloadURL:             DownloadPath(rec.VersionCode),
 		UpdatedAt:               rec.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
+		Patch:                   toPatchView(p),
+	}
+}
+
+func toPatchView(p *ReleasePatch) *patchView {
+	if p == nil {
+		return nil
+	}
+	return &patchView{
+		Algorithm:       p.Algorithm,
+		FromVersionCode: p.FromVersionCode,
+		ToVersionCode:   p.ToVersionCode,
+		Size:            p.PatchSize,
+		SHA256:          p.PatchSHA256,
+		TargetAPKSHA256: p.TargetAPKSHA256,
+		DownloadURL:     DownloadPatchPath(p.ToVersionCode, p.FromVersionCode),
 	}
 }
 
