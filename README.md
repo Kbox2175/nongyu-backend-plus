@@ -4,26 +4,41 @@
 
 ## 状态
 
-已承载身份、内容、消息、埋点、皮肤、教务、二课、校内状态、运维等多个业务域，
-各域自带 handler / service / 仓储接口；`migrations/` 下的 SQL 是建表形状的**唯一权威源**。
+已承载身份、内容（帖子/公告/统一内容流/好友/实时聊天/活动/二维码）、消息、埋点、皮肤、教务、二课、校内网站、学工、校内状态、应用发布、新手引导、运维等多个业务域，
+各域自带 handler / service / 仓储接口；`migrations/` 下的 SQL（当前 43 个）是建表形状的**唯一权威源**。
 `GET /healthz` 只报进程存活，依赖状态看 `GET /status`。
 
 ### 业务域一览
 
 | 域 | 路径 | 承载内容 |
 | --- | --- | --- |
-| 身份 | `internal/identity/` | 登录（学校认证/密码）、会话、账号自助（设备/邮箱/密码/冻结/注销）、用户管理端 |
-| 内容 | `internal/content/` | 公告、帖子（含附件） |
+| 身份 | `internal/identity/` | 登录（学校认证/密码/邮箱验证码/身份证）、会话、账号自助（设备/邮箱/密码/冻结/注销）、用户管理端、公开农屿资料/公开字段开关、用户与群搜索、用户级匿名模式；拆分「学校的我」与「农屿的我」 |
+| 内容·帖子 | `internal/content/post/` | 公告外的帖子：类型规则、匿名发布、机器审核与管理员审核/驳回原因、附件（含 text/plain）、评价、获赞/收藏汇总与明细、帖子搜索 |
+| 内容·公告 | `internal/content/announcement/` | 公告发布与可见范围 |
+| 内容·内容流 | `internal/content/feed/` | 帖子/公告/二课活动统一流；写侧双写、热度与用户亲和度排序、隐私边界、二课回灌配方/票据与污染防护、活动详情补全、管理端内容管理 |
+| 内容·社交 | `internal/content/friend/`、`chat/`、`qr/` | 好友关系、实时聊天（WebSocket 收发/已读/同步补发）、群管理（管理员/禁言/转让/解散/改资料/加入策略）、入群申请审批、敏感词审核、2 分钟消息撤回、二维码签发/解析与扫码加群 |
+| 内容·活动 | `internal/content/activity/` | 农屿活动页（dist 托管 + 动态临时表）及管理端 |
 | 消息 | `internal/message/` | 站内信、通知、未读数 |
 | 埋点 | `internal/extras/track/` | 用户行为事件 |
 | 皮肤 | `internal/skin/` | 皮肤包上传、激活、下载 |
-| 教务 | `internal/school/jiaowu/` | 课程表、成绩七范围、考试、排名、评教等（按 `dataType`） |
-| 二课 | `internal/school/secondclass/` | 配方下发（50 条）、缓存回传、i川农 token 托管 |
+| 教务 | `internal/school/jiaowu/` | 课程表、成绩七范围、考试、排名、评教等（按 `dataType`）；L2 缓存持久层、出站限流、tgt 失效重登信号、缓存按参数分键 |
+| 二课 | `internal/school/secondclass/` | 配方下发（主配方 `getUserSchoolActList` + `getActDetail`）、缓存回传、i川农 token 托管、历史数据回灌/导库 |
 | 校内网站 | `internal/school/sites/` | 校内站点清单 + 服务端 cookie 链路 |
 | 任务/学工 | `internal/school/tasks/`、`xsgz/` | 课程任务、学工档案同步 |
 | 门禁/考勤 | `internal/school/presence/`、`cas/`、`schoolauth/` | 校内状态、CAS、学校认证适配 |
-| 扩展 | `internal/extras/` | 关于页、高德密钥池、教室底图、安装包发布、**发布产物下载**、天气 |
+| 扩展 | `internal/extras/` | 关于页（发布新版本自动写 `/about/history`）、新手引导（guides）、高德密钥池、教室底图、安装包发布（整包 + 增量补丁）、**发布产物下载**、天气 |
 | 运维 | `internal/ops/` | 审计查询、配置查看、运行时配置热改、**容器运维**（状态/日志/重启） |
+
+### 2026-12 主要更新（相对上次 README 实质更新）
+
+- 新增好友/实时聊天域：WebSocket 发消息与已读、群管理与入群审批、敏感词审核、消息撤回、二维码加群。
+- 新增统一内容流（feed）：帖子/公告/二课活动双写进流，热度与用户画像亲和度排序、隐私边界、回灌票据与污染防护、活动详情补全。
+- 帖子能力扩展：类型规则、匿名发布、机器审核转待审、管理端审核/驳回原因、编辑重审、评价、获赞/收藏、搜索、附件白名单。
+- 新增农屿活动域（dist 托管 + 动态临时表）、新手引导配置域（`/guides/:key`）。
+- 身份与社交资料：学校/农屿双接口、公开资料与公开字段开关、用户/群搜索与可被搜索开关、完全匿名模式、多设备在线。
+- 教务：L2 缓存持久层（Redis 丢失不必重取）、按用户/全局出站限流、换票被拒标记 tgt 失效并提示重登、缓存键带请求参数；二课主配方升级并修复整数 id 回传。
+- 应用发布：`/releases/android/latest` 支持 `currentVersionCode` 命中直达增量补丁；服务器侧发布为最近 K=10 个旧版本生成 hdiffpatch 补丁（补丁 ≥65% 整包跳过，客户端失败回退全量），提供管理端补丁上传/删除。
+
 
 ## 技术选型
 
@@ -44,38 +59,43 @@ nongyu-backend-plus/
 │   ├── app/               # 装配层（composition root）：依赖注入只在这里
 │   │   ├── notify/        # 跨域编排单元（通知派生）
 │   │   ├── bridge/        # 跨域适配器：把 A 域接口接成 B 域要求的形状
-│   │   └── httpserver/    # HTTP 外壳：超时配置、/status 观测、请求签名接线
-│   ├── config/            # 环境变量读取与校验（见 .env.example，48 变量）
+│   │   ├── httpserver/    # HTTP 外壳：超时配置、/status 观测、请求签名接线
+│   │   ├── clickdedup/    # 互动计数防刷
+│   │   ├── profilecache/  # 用户画像短缓存
+│   │   └── purger/        # 后台清理任务
+│   ├── config/            # 环境变量读取与校验（见 .env.example，53 变量）
 │   ├── server/            # Gin 适配层：路由、中间件、/healthz、/status、请求签名
 │   ├── apperr/            # 统一业务错误码与 HTTP 映射（apperr.Errorf / WriteGin）
 │   ├── pagination/        # 游标分页（afterId 风格）公共实现
-│   ├── architecture/      # import 方向守卫测试（防止分层再次倒置）
 │   ├── platform/          # 最底层通用能力，零业务域依赖
 │   │   ├── model/         # 零依赖叶子包：共享值类型（User/Session/TicketRef）+ 哨兵错误
+│   │   ├── biztime/       # 业务时区/时间处理
 │   │   ├── pg/            # Postgres：迁移、测试 schema、身份仓储、DDL 工具、学工档案落库
 │   │   ├── redis/         # Redis：票据存储、会话热副本、连接选项
 │   │   ├── cache/         # 通用缓存：穿透/雪崩/击穿/降级 + 熔断 + 幂等锁
 │   │   ├── mail/          # 邮件投递、验证码存储、审计落库与查询
 │   │   ├── objectstore/   # 对象存储（MinIO）实现
 │   │   └── （根）         # 契约接口、类型别名转发、AES/时钟/HTTPDoer/Mock 替身
-│   ├── identity/          # 身份域（含 flow 编排、login 子域、user 子域 + store/）
-│   ├── content/           # 内容域：post / announcement（各带 store/）
+│   ├── identity/          # 身份域（flow 编排、login、session、user + store/）
+│   ├── content/           # 内容域：post / announcement / feed / friend / chat / activity / qr
 │   ├── message/           # 消息域（含 store/）
 │   ├── skin/              # 皮肤包域（含 store/）
 │   ├── ops/               # 运维域：审计、配置、运行时配置（rtconfig/）、容器运维（dockerops/）
-│   ├── extras/            # 扩展域：about / apikey / classroom / publish / release / track / weather
+│   ├── extras/            # 扩展域：about / apikey / classroom / guides / publish / release / track / weather
 │   └── school/            # 校内能力：jiaowu / secondclass / sites / tasks / xsgz / presence / cas / schoolauth
-├── migrations/            # schema 变更（单向有序；启动时幂等执行）
+├── migrations/            # schema 变更（单向有序；启动时幂等执行；当前 43 个 SQL）
 │   └── migrations.go      # //go:embed *.sql，权威 DDL 的唯一来源
-├── deploy/                # 部署示例（Dockerfile / systemd / compose）
+├── deploy/                # 部署流水线与服务器脚本（Gitee Go / Dockerfile / compose / registry 兜底）
 ├── tools/                 # 端到端验证脚本（//go:build ignore，go run 手动执行）
 ├── docs/
 │   ├── specs/             # 规格文档（SDD：PRD → Spec → 编码）
 │   ├── tech/              # 技术方案、契约与决策记录
+│   ├── adr/               # 架构决策记录
+│   ├── research/          # 调研记录
 │   └── plans/             # 实施计划（需要时）
 ├── go.mod / go.sum
 ├── Makefile / scripts/dev-start.{sh,ps1,bat}   # 常用命令；本机启动脚本（读 .env + 探测）
-├── .env.example           # 配置模板（48 变量全量，真实值不入库）
+├── .env.example           # 配置模板（53 变量全量，真实值不入库）
 └── README.md
 ```
 
@@ -151,7 +171,7 @@ make clean      # 清理产物
 新增业务接口前须先补 PRD 与 `docs/specs/` 下的规格，禁止无规格直接写业务代码。`docs/specs/` 下按 effort 分文件；本仓当前并行承载多个 effort，各自有 PRD。
 
 结构调整（重构、拆包、改分层）不需要新规格，但**必须**：改动同一次提交里同步注释与 README 目录说明，
-且 `internal/architecture/` 的三条 import 方向守卫必须保持绿。
+并运行 `make check` 保证静态检查、格式与全部测试全绿。
 
 ## 部署
 
