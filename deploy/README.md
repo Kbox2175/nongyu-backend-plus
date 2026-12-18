@@ -1,32 +1,159 @@
 # 部署说明（生产）
 
 后端是独立 Git 仓库（嵌套在 monorepo 的 `apps/` 下，由自身仓库管理）。
-**一个仓库一个 CI**：CI 只做代码检查，部署走「本地 → 私有 registry → 服务器」。
+**两个 CI 分工**：
 
-## 为什么不用 GitHub Actions 直接部署
+| 平台 | 文件 | 职责 |
+| --- | --- | --- |
+| GitHub Actions | `.github/workflows/ci.yml` | 只做 `make check`：静态检查 + 格式 + 全部测试，验证能否编译 / 是否有错误 |
+| Gitee Go | `.workflow/deploy.yml` | 境内云端编译 + 下发制品到生产服务器 + 服务器本地重建 + 探活回滚 |
 
-实测（2026-11-19）：GitHub runner 出口 IP（`20.168.125.110`、`3.42.157.55`，境外）
-到服务器 `103.236.88.53` 的**所有端口全超时**；但 runner 到 `1.1.1.1`/`github.com`
-正常，服务器安全组也全开放（`0.0.0.0/0`）。结论是**境外到该 IP 的国际路由不通**，
-非配置问题，服务器侧无法解决。因此改为本地构建 + 推私有 registry。
-
-（`.github/workflows/deploy.yml` 保留了远端 SSH 部署流程，等服务器有国际线路可重新启用；
-目前 push 会在 scp 阶段因网络超时失败。本地推送请用 `deploy/push.sh`。）
+GitHub 的 `main` push 会同步一份到 Gitee；Gitee Go 监听 Gitee 仓库 `main` 的 push，自动执行部署流水线。
 
 ## 架构
 
 ```
-本地：go build → docker build -f deploy/Dockerfile.bin → push 到私有 registry
-服务器：从 registry pull → docker compose up 只重建 server → 探活（失败回滚）
+本地 push GitHub main
+  ├─ GitHub Actions ci.yml：make check（编译/格式/测试验证）
+  └─ GitHub → Gitee 同步
+        └─ Gitee Go .workflow/deploy.yml（push main 自动触发）
+              ├─ 阶段 build（Gitee 云端 build@gcc）
+              │    下载 Go（版本读 go.mod，当前 1.26.0）
+              │    gofmt 检查 + go vet + go test（部署前门禁）
+              │    CGO_ENABLED=0 交叉编译 Linux 二进制 bin/server
+              │    产出制品：server / commit.txt / Dockerfile.bin / compose / gitee-deploy.sh
+              └─ 阶段 deploy（deploy@agent，主机组 nongyu-prod = 生产服务器）
+                   下载制品到 ~/gitee_go/deploy
+                   执行 deploy/gitee-deploy.sh：
+                     服务器本地 docker build 新镜像 nongyu-backend:<commit>
+                     记录当前容器镜像 ID 作为回滚点
+                     tag 新镜像为 latest → compose 只重建 server
+                     轮询 http://127.0.0.1:3000/healthz，失败自动回滚
 ```
 
 依赖（postgres18/redis7/minio）在服务器初始化时一次性备好，日常部署不碰。
+
+**为什么部署不放 GitHub Actions**：实测（2026-11-19）GitHub runner 出口 IP（境外）
+到服务器 `103.236.88.53` 的所有端口全超时；服务器安全组全开放、runner 到
+`1.1.1.1`/`github.com` 正常，是境外到该 IP 的国际路由不通，非配置问题。
+Gitee Go 的构建节点和主机 agent 都在境内，不存在这条路由问题。
+
+**为什么服务器本地构建镜像，而不是推私有 registry**：
+- 私有 registry 是 HTTP + basic auth，Gitee Go 的 `build@docker` 插件推送 HTTP registry 需要额外
+  insecure 配置，可靠性不确定；
+- 服务器本来就有运行镜像所用的基镜像 `gcr.io/distroless/static-debian12:nonroot`，本地
+  `docker build` 不需要联网拉任何镜像；
+- 少一个 registry 依赖，部署链路更短。
+
+旧的「本地构建 → 私有 registry → 服务器拉取」流程（`deploy/push.sh` + `deploy/deploy.sh`）
+**保留为应急兜底**，见文末「备用：本地推送」。
+
+## 需要一次性配置（维护者操作）
+
+以下步骤在 Gitee 网页和服务器上各做一次，之后日常部署只需 push GitHub `main`。
+
+### 1. Gitee 仓库与 Gitee Go
+
+1. 确认 GitHub → Gitee 同步已把本仓库（含 `.workflow/deploy.yml`）同步到 Gitee，
+   且 Gitee 仓库默认分支是 `main`（流水线触发器写的是 `precise: main`；
+   如果 Gitee 分支是 `master`，把 `.workflow/deploy.yml` 里的 `main` 改掉）。
+2. 打开 Gitee 仓库 → 「流水线 / Gitee Go」→ 按提示开通 Gitee Go
+   （需要账号绑定手机号）。免费额度：单仓库 200 分钟永久 + 个人每月 500 分钟。
+3. 在 Gitee Go 中确认流水线 `deploy-prod` 已出现。如果只同步了 `.workflow/deploy.yml`
+   但流水线列表里没有（Gitee Go 偶发不自动注册），点「新建流水线」→ 代码视图/导入，
+   使用仓库里的 `.workflow/deploy.yml` 保存即可。
+
+### 2. Gitee Go 主机组（生产服务器）
+
+1. 在 Gitee Go 的「主机管理 / 主机组」中新建主机组：
+   - 主机组标识别（hostGroupID）：`nongyu-prod`
+   - 类型：公网主机 / 自主导入（按页面提供的选项）
+   - 关联到本仓库（如果页面要求选择仓库作用域）
+2. 添加主机 `103.236.88.53`，按页面给出的命令**在服务器上以 root 执行**安装 agent
+   （agent 会以后台进程运行；服务器需要能出网访问 `server-agent.gitee.com`）。
+3. 在服务器上确认 agent 进程在跑，并且 agent 运行用户能执行 `docker ps`、
+   `docker compose version`（以 root 安装时天然满足）。
+
+> 主机组标识别必须与 `.workflow/deploy.yml` 里的 `hostGroupID: nongyu-prod` 一致；
+> 想用别的名字就同时改 YAML。
+
+### 3. 服务器前置检查（一次性）
+
+在服务器上确认：
+
+```bash
+# 1) docker 与 compose v2
+docker version
+docker compose version
+
+# 2) 运行镜像的基镜像已在本地（构建时不联网拉取）
+docker image inspect gcr.io/distroless/static-debian12:nonroot >/dev/null && echo base-ok
+
+# 3) 生产配置与 compose 文件
+ls -l /opt/nongyu/.env /opt/nongyu/docker-compose.prod.yml
+
+# 4) 当前服务健康（宿主机映射端口 3000，不是容器内 8080）
+curl -fsS http://127.0.0.1:3000/healthz
+
+# 5) 服务器到 Gitee agent 的出网（agent 安装后验证）
+#    具体进程名以 Gitee 安装命令为准，常见可用 ps -ef | grep -i gitee 查看
+```
+
+如果 `base image` 不存在，需要先离线导入（服务器拉不到外部镜像源）：
+在能拉到该镜像的机器上 `docker pull gcr.io/distroless/static-debian12:nonroot`，
+`docker save` 成 tar 传到服务器，再 `docker load -i <tar>`。
+
+### 4. 首次验证
+
+1. 手动在 Gitee Go 点一次「执行流水线」，确认 build、deploy 两个阶段都绿，
+   服务器 `/healthz` 返回 200。
+2. 再向 GitHub `main` 推一个测试提交，确认：
+   - GitHub Actions CI 正常跑；
+   - Gitee 仓库收到同步提交；
+   - Gitee Go 自动触发新构建并部署成功。
+3. 如果 Gitee Go **没有自动触发**：
+   - 检查 Gitee 仓库是否是「只读镜像」且镜像同步不产生 push 事件；
+   - 可改用 GitHub Action 直接 `git push` 到 Gitee（真实 push 会触发 Gitee Go），
+     或先在 Gitee Go 页面手动执行；
+   - 也可以给流水线加定时触发，但会增加构建分钟消耗，默认不加。
+
+## 日常部署
+
+```bash
+git push origin main
+```
+
+- GitHub Actions 跑 `make check` 做编译/错误验证；
+- Gitee Go 自动在境内云端再跑一遍 `gofmt` / `go vet` / `go test`（部署门禁），
+  通过后编译二进制并下发到服务器；
+- 服务器本地构建 `nongyu-backend:<commit>`，重建 `server` 容器并探活，失败自动回滚。
+
+> 部署后仍必须执行「同步客户端版本」（见文末章节），该步骤不会自动完成。
+
+### 回滚与排查
+
+- 探活失败时 `gitee-deploy.sh` 自动把 `nongyu-backend:latest` 指回上一镜像 ID 并重建 server。
+- 手动查看：Gitee Go 流水线的阶段日志；服务器上：
+  ```bash
+  cd /opt/nongyu
+  docker compose -f docker-compose.prod.yml ps
+  docker logs --tail 100 nongyu-server
+  curl -fsS http://127.0.0.1:3000/healthz
+  docker images nongyu-backend
+  ```
+- 手动回滚到某个镜像 ID：
+  ```bash
+  docker tag <旧镜像ID> nongyu-backend:latest
+  docker compose -f /opt/nongyu/docker-compose.prod.yml up -d --no-deps --force-recreate server
+  ```
+- 制品下载/解压目录在服务器 `~/gitee_go/deploy`（agent 用户的家目录下）。
+- 旧镜像会累积，定期清理不再需要的 `nongyu-backend:<旧sha>`（至少保留当前和上一个回滚点）。
 
 ## 服务器现状（103.236.88.53）
 
 - `/opt/nongyu/`：`.env`（600）、`docker-compose.prod.yml`、`deploy.sh`、`setup-registry.sh`
 - `/var/lib/nongyu/{postgres,redis,minio,registry}`：持久化数据
-- 私有 registry：`nongyu-registry` 容器，监听 `5000`，basic auth（bcrypt）
+- 私有 registry：`nongyu-registry` 容器，监听 `5000`，basic auth（bcrypt）（备用流程仍在使用）
 - 四个容器 `nongyu-{postgres,redis,minio,server}` 均 healthy，`/healthz` 正常
 
 ## 服务器初始化（已完成，仅备查）
@@ -59,10 +186,11 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
 `/status` → 401（prod 鉴权生效）。registry 未认证 401、认证 200。
 
 **注意**：服务器从 registry 拉镜像必须用 `localhost:5000`，不要走公网 `61971`
-（服务器连自己的公网 IP 绕 NAT 不通）。`push.sh` 已处理：本地 push 走 `REGISTRY`，
-远端 pull 固定 `localhost:5000`。
+（服务器连自己的公网 IP 绕 NAT 不通）。
 
-## 本地推送（日常部署）
+## 备用：本地推送（私有 registry 流程）
+
+仅当 Gitee Go 不可用 / 需要紧急部署时使用：
 
 1. Docker Desktop → Settings → Docker Engine，把 registry 加入 insecure：
    ```json
@@ -79,10 +207,14 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
    脚本会：编译 → 打包 → push（`tag` + `latest`）→ SSH 到服务器 pull + 重建 +
    探活；失败自动回滚到上一镜像。
 
+`deploy/deploy.sh` 是配合旧 GitHub Actions SSH 流程的镜像 tar 部署脚本，现已不参与主流程，
+保留作兜底。
+
 ## 安全
 
-- 凭据只在环境变量与服务器 `.env`/htpasswd；仓库、日志、审计不含明文。
-- registry 强制 basic auth，未认证 401。
+- 凭据只在环境变量、服务器 `.env`/htpasswd、Gitee Go 主机组凭据；仓库、日志、审计不含明文。
+- Gitee Go 主机组由 Gitee 托管的 agent 凭据连接，流水线 YAML 里不写 SSH 私钥或密码。
+- registry 强制 basic auth，未认证 401（备用流程）。
 - `APP_ENV=prod` 强校验：`AUTH_KEY`/`TICKET_KEY` 非占位 ≥32 字节、`REDIS_ADDR` 必填、
   `APP_SIGNING_KEYS` 必填、`HTTP_ENFORCE` 不得关。
 - 当前 `APP_SIGNING_KEYS` 是开发内置值，正式发版前必须换生产密钥并做 kid 轮换。
@@ -93,6 +225,7 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
 `NongyuSystem/nongyu-app-plus` 的 GitHub Release 上挂 `app-user-release.apk`
 （tag `v<versionName>`），而服务器「应用发布」域的 `app_releases` 表 + MinIO 包体
 **不会自动获得**这些版本——不补录，客户端检查更新永远看到旧版本。
+**Gitee Go 自动部署只更新后端 server，不会同步客户端版本，这一步仍需人工做。**
 
 **比对**（服务器现有版本）：
 

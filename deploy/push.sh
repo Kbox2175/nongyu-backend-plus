@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# 本地 → 私有 registry → 服务器部署（一条龙）。
+# 备用：本地 → 私有 registry → 服务器部署（一条龙）。
+# 主流程已改为 Gitee Go（.workflow/deploy.yml），本脚本仅在 Gitee Go 不可用
+# 或需要紧急部署时使用。
 #
 # 背景：GitHub Actions（境外）连不上这台境内服务器（实测 runner 出口 IP
 # 到目标 IP 全端口超时，安全组全开放、密钥正常，是国际路由问题）。

@@ -155,11 +155,16 @@ make clean      # 清理产物
 
 ## 部署
 
-**CI 不负责部署**：GitHub runner（境外）到生产服务器（境内）国际路由不通，
-实测全端口超时。所以生产部署走「本地构建 → 私有 registry → 服务器拉取」，
-流程见 [`deploy/README.md`](deploy/README.md)。
+两个 CI 分工：
 
-- CI（`.github/workflows/ci.yml`）只做 `make check`：静态检查 + 格式 + 全部测试。
+- **GitHub Actions**（`.github/workflows/ci.yml`）只做 `make check`：静态检查 + 格式 + 全部测试，
+  用于验证能否编译 / 是否有错误。
+- **Gitee Go**（`.workflow/deploy.yml`）负责生产部署：GitHub `main` push 同步到 Gitee 后，
+  Gitee Go 在境内云端再跑一遍检查、编译 Linux 二进制，通过主机组下发到生产服务器，
+  服务器本地重建 `server` 容器并探活回滚。
+
+流程与首次接入步骤见 [`deploy/README.md`](deploy/README.md)。
+旧的「本地构建 → 私有 registry → 服务器拉取」流程（`deploy/push.sh`）保留为应急兜底。
 - 数据容器（Postgres / Redis / MinIO）在服务器上是 **bind mount** 到 `/var/lib/nongyu/*`，
   容器重建不丢数据；本地开发用的可能是匿名卷，两者不一样，别拿本地行为推断线上。
 - 迁移在启动时幂等执行（`migrations/`），新增 SQL 必须按序号追加、不可改历史文件。

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 服务器端部署脚本：由 GitHub Actions 通过 SSH 调用。
+# 旧版镜像 tar 部署脚本（配合 GitHub Actions SSH / 本地 registry 备用流程）。
+# 主流程已改为 Gitee Go：见 .workflow/deploy.yml 与 deploy/gitee-deploy.sh。
 #
 # 用法：
 #   ./deploy.sh <镜像tar路径> <镜像sha标签>
