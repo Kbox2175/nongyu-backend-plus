@@ -5,8 +5,8 @@
 
 | 平台 | 文件 | 职责 |
 | --- | --- | --- |
-| GitHub Actions | `.github/workflows/ci.yml` | 只做 `make check`：静态检查 + 格式 + 全部测试，验证能否编译 / 是否有错误 |
-| Gitee Go | `.workflow/deploy.yml` | 境内云端编译 + 下发制品到生产服务器 + 服务器本地重建 + 探活回滚 |
+| GitHub Actions | `.github/workflows/ci.yml` | `make check`（静态检查 + 格式 + 全部测试）验证编译/错误；通过后在 main 上推送 `deploy-*` 标签触发 Gitee Go |
+| Gitee Go | `.workflow/deploy.yml` | 服务器侧（shell@agent）编译二进制 + 服务器本地重建镜像 + 探活回滚 |
 
 GitHub 的 `main` push 会同步一份到 Gitee；但 Gitee 的镜像同步**不会产生 Gitee Go 的 push 事件**，
 所以 GitHub Actions 在 `make check` 通过后，会等 Gitee 镜像同步到本次提交，再推送一个
@@ -58,9 +58,11 @@ Gitee Go 的主机 agent 在境内服务器上执行，不存在这条路由问�
 旧的「本地构建 → 私有 registry → 服务器拉取」流程（`deploy/push.sh` + `deploy/deploy.sh`）
 **保留为应急兜底**，见文末「备用：本地推送」。
 
-## 需要一次性配置（维护者操作）
+## 一次性配置（已完成，仅备查）
 
 以下步骤在 Gitee 网页和服务器上各做一次，之后日常部署只需 push GitHub `main`。
+2026-12-18 已全部完成并跑通端到端自动部署（GitHub Actions CI → 推 deploy 标签 →
+Gitee Go 自动构建 → 服务器更新镜像健康）。
 
 ### 1. Gitee 仓库与 Gitee Go
 
@@ -84,8 +86,9 @@ Gitee Go 的主机 agent 在境内服务器上执行，不存在这条路由问�
 3. 在服务器上确认 agent 进程在跑，并且 agent 运行用户能执行 `docker ps`、
    `docker compose version`（以 root 安装时天然满足）。
 
-> 主机组标识别必须与 `.workflow/deploy.yml` 里的 `hostGroupID: nongyu-prod` 一致；
-> 想用别的名字就同时改 YAML。
+> 主机组标识必须与 `.workflow/deploy.yml` 里的 `hostGroupID.ID: nongyu-prod` 一致；
+> `hostGroupID` 是对象结构（`ID` + `hostID` 列表，hostID 为主机 agent 的 uuid），
+> 不是裸字符串。想改主机组名就同时改 `ID` 并更新 `hostID`。
 
 ### 3. 服务器前置检查（已完成，仅备查）
 
@@ -97,7 +100,10 @@ Gitee Go 的主机 agent 在境内服务器上执行，不存在这条路由问�
   `/etc/systemd/system/gitee-go-runner.service`（`Environment=HOME=/root` 必须设置，
   否则 agent 会 panic: `$HOME is not defined`）；
 - 主机组 `nongyu-prod`（名称「农屿生产服务器」，授权仓库 `drayee/nongyu-backend-plus`）
-  已创建，服务器主机在线。
+  已创建，服务器主机在线；
+- GitHub 仓库 Secrets 已设置 `GITEE_USER` / `GITEE_PASS`，用于 GitHub Actions 向 Gitee
+  推送 `deploy-<sha>-<run>` 标签（注意：当前用的是 Gitee 登录凭据，后续若能创建
+  Gitee 私人令牌，建议换成 PAT 并只保留必要的 `projects` 权限）。
 
 重建基镜像的命令（仅当 `gcr.io/distroless/static-debian12:nonroot` 在服务器上丢失时需要）：
 
