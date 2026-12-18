@@ -40,6 +40,11 @@ type Options struct {
 	ClickDedup ClickDedup
 	// ActorProfiles 可选：批量读取互动用户昵称与头像；为 nil 时降级为占位信息。
 	ActorProfiles ActorProfileReader
+	// RuleTags 可选：帖子类型的规则标签（post_rule 表）。
+	//
+	// 带 need_review 标签的类型发帖后**必定待审**（不进公开列表与 feed）；
+	// 为 nil 时不强制（仅单测/未配置场景，生产装配会注入）。
+	RuleTags PostRuleRepo
 }
 
 // ClickDedup 是点击防刷的窄接口（例如基于 Redis SETNX + TTL）。
@@ -77,6 +82,7 @@ type Service struct {
 	store         platform.ObjectStore
 	cache         Cache
 	detailRules   DetailRuleRepo
+	ruleTags      PostRuleRepo
 	clickDedup    ClickDedup
 	actorProfiles ActorProfileReader
 	presignTTL    time.Duration
@@ -113,6 +119,7 @@ func New(opts Options) *Service {
 		repo: opts.Repo, clock: opts.Clock, store: opts.ObjectStore,
 		cache: opts.Cache, presignTTL: opts.PresignTTL, logger: opts.Logger,
 		detailRules:   opts.DetailRules,
+		ruleTags:      opts.RuleTags,
 		clickDedup:    opts.ClickDedup,
 		actorProfiles: opts.ActorProfiles,
 		ownership:     NewAttachmentOwnership(),
@@ -345,6 +352,14 @@ func (s *Service) Create(ctx context.Context, authorID int64, in CreateInput) (*
 	// moderateOrPublish 在审核器为 nil 时放行（fail-open）——
 	// 审核器故障不该让全站发不出帖。
 	verdict := moderateOrPublish(s.moderator, in.Title, in.Body)
+	// 规则标签 need_review：该类型发帖后**必定待审**（人工审核前不进公开列表与 feed）。
+	// 与机器审核独立：审核器未命中、甚至审核器为 nil 时也照样待审。
+	if s.needsReview(ctx, board) {
+		verdict.Status = StatusPending
+		if verdict.Reason == "" {
+			verdict.Reason = ruleReviewReason
+		}
+	}
 
 	p := &Post{
 		Board: board, Title: in.Title, Body: in.Body,
@@ -466,6 +481,15 @@ func (s *Service) Update(ctx context.Context, actorID, id int64, in UpdateInput)
 		//   - 原本已发布 → 保持已发布；
 		//   - 原本待审   → 保持待审（可能因别的词命中过，等人工看）。
 		// 这样避免「改个错别字就把待审帖自动放行」。
+		//
+		// 规则标签 need_review 例外：带标签的类型只要改了标题/正文，就必须
+		// 重新待审——管理员放行后再改内容不能绕过审核直接公开。
+		if s.needsReview(ctx, p.Board) {
+			p.Status = StatusPending
+			if verdict.Status == StatusPublished {
+				p.ModerationReason = ruleReviewReason
+			}
+		}
 	}
 
 	t := now

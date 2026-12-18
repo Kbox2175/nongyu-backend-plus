@@ -581,6 +581,15 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		detailRules = store.NewSeedDetailRules()
 	}
 
+	// 类型规则标签（post_rule 表）：带 need_review 标签的类型发帖后必定待审
+	// （不进公开列表与 feed）。与字段规则同一数据驱动口径：管理员改表立刻生效。
+	var postRules post.PostRuleRepo
+	if pgPool != nil {
+		postRules = store.NewPostRulePGRepo(pgPool)
+	} else {
+		postRules = store.NewSeedPostRules()
+	}
+
 	clickDedup := newClickDedup(infra.cache, clock)
 	// 敏感词库的仓储与缓存：配了 PG 才启用。
 	// 声明在这里是为了能在下面 adminGroup 建好之后挂端点。
@@ -595,6 +604,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		Cache:         postCacheOpt,
 		Logger:        logger,
 		DetailRules:   detailRules,
+		RuleTags:      postRules,
 		ClickDedup:    clickDedup,
 		ActorProfiles: postActorProfilesOf(pgPool),
 	})
