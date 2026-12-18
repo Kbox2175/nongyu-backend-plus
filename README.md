@@ -155,15 +155,15 @@ make clean      # 清理产物
 
 ## 部署
 
-两个 CI 分工：
+CI/CD 分工：
 
-- **GitHub Actions**（`.github/workflows/ci.yml`）只做 `make check`：静态检查 + 格式 + 全部测试，
-  用于验证能否编译 / 是否有错误。
-- **Gitee Go**（`.workflow/deploy.yml`）负责生产部署：GitHub `main` push 同步到 Gitee 后，
-  Gitee Go 在境内云端再跑一遍检查、编译 Linux 二进制，通过主机组下发到生产服务器，
-  服务器本地重建 `server` 容器并探活回滚。
+- **GitHub Actions**（`.github/workflows/ci.yml`）：`main` push/PR 跑 `make check`（静态检查、格式、全部测试）验证编译与错误。通过后等 Gitee `main` 同步到本次提交，再向 Gitee 推送 `deploy-<sha>-<run>` 标签（GitHub→Gitee 镜像同步本身不会触发 Gitee Go）。
+- **Gitee Go 后端部署**（`.workflow/deploy.yml`）：监听 `deploy-*` 标签，在主机组 `nongyu-prod` 的生产服务器上以 `shell@agent` 执行：拉 Gitee `main` 源码 → 编译 Linux 二进制 → 服务器本地 `docker build` → 重建 `server` 容器 → 探活失败自动回滚。构建和生产操作都在服务器侧完成，不走 Gitee 云端构建。
+- **Gitee Go 客户端发布**（`.workflow/app-release.yml`）：监听 `deploy-app-<versionName>-<run>` 标签，从客户端仓库的 `release-assets` 分支取 APK，登记到应用发布域（`POST /admin/releases`），并用服务器上的 `hdiffz` 为最近 K=10 个旧版本生成增量补丁上传（`hpatchz` 回放校验，补丁 ≥65% 整包时跳过）。客户端发版由客户端仓库 GitHub Actions 在推送 `v<versionName>` 标签时触发（普通 push `master` 只跑 CI，不发布）。
 
-流程与首次接入步骤见 [`deploy/README.md`](deploy/README.md)。
+服务器前置：Go 1.26（`/usr/local/go`）、HDiffPatch 命令行工具（`/usr/local/bin/hdiffz`、`/usr/local/bin/hpatchz`）、Docker + Compose、Gitee Go agent；两条 Gitee Go 流水线脚本开头共用 `/var/lock/nongyu-server-job.lock` 的 `flock`，避免并发操作 `/opt/nongyu/src`。
+
+流程、密钥/签名与首次接入步骤见 [`deploy/README.md`](deploy/README.md)。
 旧的「本地构建 → 私有 registry → 服务器拉取」流程（`deploy/push.sh`）保留为应急兜底。
 - 数据容器（Postgres / Redis / MinIO）在服务器上是 **bind mount** 到 `/var/lib/nongyu/*`，
   容器重建不丢数据；本地开发用的可能是匿名卷，两者不一样，别拿本地行为推断线上。
