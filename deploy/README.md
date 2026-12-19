@@ -292,10 +292,11 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
 1. `.github/workflows/ci.yml`：push `master` / PR 跑 `testUserDebugUnitTest` + `assembleUserRelease`；
 2. `.github/workflows/release.yml`：push tag `v*` 或手动 `workflow_dispatch` 触发；
    - 校验 tag 与 `app/build.gradle.kts` 的 `versionName` 一致；
-   - 跑单测 + 构建 `app-user-release.apk`；
+   - 构建 `app-user-release.apk`（单测由 `ci.yml` 在 master 负责）；
    - 创建/更新 GitHub Release 并上传 `app-user-release.apk`；
    - 把 APK + `release.json` 推送到**客户端 GitHub 仓库的 `release-assets` 分支**，
-     等 GitHub→Gitee 镜像同步完成后，再推 `deploy-app-<versionName>-<run>` 标签到本仓库 Gitee；
+     再把同一 commit 的 `release-assets` 直接推到 Gitee 客户端仓库（避免非默认分支镜像同步滞后），
+     然后推 `deploy-app-<versionName>-<run>` 标签到本仓库 Gitee；
 3. 本仓库 `.workflow/app-release.yml`（Gitee Go，主机组 `nongyu-prod` = 生产服务器）：
    - 拉 `release-assets`，校验 `sha256` / `size`；
    - 用服务器 `.env` 的 `AUTH_KEY` 临时签发 admin 会话（写入 `sessions`，用完即删）；
@@ -324,9 +325,10 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
 
 - 客户端 Gitee 仓库需保持公开（服务端脚本从 `raw/master/deploy/gitee_release.py` 拉脚本、
   拉 `release-assets` 分支）；如果改私有，需要给流水线配凭据；
-- **不要直接向 Gitee 客户端仓库推分支**：Gitee 的 GitHub 镜像同步会以 GitHub 为准，
-  删掉 Gitee 侧多出来的分支（实测直接推的 `release-assets` 会被下一次同步清掉）；
-  所以 `release-assets` 要先推到 GitHub，由镜像同步带到 Gitee；
+- **`release-assets` 的同步策略**：先推 GitHub，再把同一 commit 直接推到 Gitee；
+  Gitee 的 GitHub 镜像同步以 GitHub 为准，会删掉 Gitee 侧多出来的分支（实测直接推的
+  独有分支会被下一次同步清掉）。两边指向同一 commit 时不会被误删，也避免只依赖镜像同步
+  导致发布卡在等待分支同步（0.0.86test 实测非默认分支镜像同步未及时更新，workflow 超时失败）；
 - `release-assets` 分支每次 force-push 覆盖，只保留最新发布物；
 - 同一 `versionCode` 已登记时整包上传返回 409 会跳过，补丁也按 409 幂等跳过，可安全重跑；
 - 增量补丁是**直达最新版**：客户端传 `currentVersionCode`，服务端回最近 K 个版本的补丁信息，
