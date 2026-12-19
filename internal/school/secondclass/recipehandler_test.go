@@ -1,10 +1,12 @@
 package secondclass
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -216,3 +218,49 @@ func TestRecipeEndpoint_AuditsRecipeIssueWithoutSecrets(t *testing.T) {
 	engine2 := newRecipeTestServer(t, "student-1", audit)
 	_ = doJSON(t, engine2, http.MethodGet, "/school/secondclass/recipe/bogus", "")
 }
+
+func TestH5Entries_Handler(t *testing.T) {
+	// 1. 未托管 PU token 时返回模板，不含 url。
+	engine := newRecipeTestServer(t, "student-1", nil)
+	res := doJSON(t, engine, http.MethodGet, "/school/secondclass/h5-entries", "")
+	if res.status != http.StatusOK {
+		t.Fatalf("GET h5-entries 应 200，实际 %d", res.status)
+	}
+	entries, ok := res.body["entries"].([]any)
+	if !ok || len(entries) != 2 {
+		t.Fatalf("应返回 2 条 H5 入口，实际 %v", res.body)
+	}
+	first := entries[0].(map[string]any)
+	if first["id"] != "applyCreditSubmit" || first["url"] != nil {
+		t.Fatalf("未托管 token 时 applyCreditSubmit 应只下发模板，实际 %+v", first)
+	}
+
+	// 2. 已托管 PU token 时自动拼接 url。
+	svc := New(Options{})
+	svc.BindPUTokenStore(&stubPUTokenStore{tok: "pu-tok-123"})
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(school.CtxUserID, "student-1")
+		c.Next()
+	})
+	RegisterRecipe(r, svc)
+
+	res2 := doJSON(t, r, http.MethodGet, "/school/secondclass/h5-entries", "")
+	if res2.status != http.StatusOK {
+		t.Fatalf("GET h5-entries 应 200，实际 %d", res2.status)
+	}
+	entries2 := res2.body["entries"].([]any)
+	second := entries2[1].(map[string]any)
+	if second["id"] != "creditAppealSubmit" || second["url"] != "https://h5.sicau.edu.cn/gth5/#/appeal?token=pu-tok-123" {
+		t.Fatalf("已托管 token 时应拼接 url，实际 %+v", second)
+	}
+}
+
+type stubPUTokenStore struct{ tok string }
+
+func (s *stubPUTokenStore) Put(context.Context, string, string, time.Time) error { return nil }
+func (s *stubPUTokenStore) Get(context.Context, string) (string, time.Time, error) {
+	return s.tok, time.Now().Add(time.Hour), nil
+}
+func (s *stubPUTokenStore) Delete(context.Context, string) error { return nil }

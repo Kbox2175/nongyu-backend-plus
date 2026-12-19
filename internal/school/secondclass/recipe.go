@@ -2,10 +2,14 @@ package secondclass
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
-	"github.com/gin-gonic/gin"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
 )
 
 // Recipe 是一条请求配方（规格 §6.3 的字段集）。
@@ -455,6 +459,32 @@ var writeRecipes = map[string]Recipe{
 		},
 		Fields: []RecipeField{}, Headers: deviceHeaders,
 	},
+	"secondclass.activity.signUp": {
+		ID: "secondclass.activity.signUp", Target: "secondclass",
+		Method: "POST", Path: "/act/actInfo/v1.0.0/updateActMemberStatus",
+		ContentType: "form", Auth: clientAuth,
+		Params: []RecipeParam{
+			{Name: "actId", Required: true, Origin: "client_local", Note: "活动 id，客户端按用户所选活动填入"},
+			{Name: "memberId", Required: true, Origin: "client_local", Note: "当前用户 PU uid（字符串），客户端现场填入"},
+			{Name: "validCode", Required: true, Origin: "client_local", Note: "活动报名固定传 \"38\"（源自 ActDetailActivity.signUp_actDetail）"},
+			{Name: "gpsCode", Required: false, Origin: "client_local", Note: "报名场景传空串 \"\""},
+			{Name: "status", Required: true, Origin: "client_local", Note: "活动报名固定传 \"1\"（源自 ActDetailActivity.signUp_actDetail）"},
+		},
+		Fields: []RecipeField{}, Headers: deviceHeaders,
+	},
+	"secondclass.activity.cancelSignUp": {
+		ID: "secondclass.activity.cancelSignUp", Target: "secondclass",
+		Method: "POST", Path: "/act/actInfo/v1.0.0/updateActMemberStatus",
+		ContentType: "form", Auth: clientAuth,
+		Params: []RecipeParam{
+			{Name: "actId", Required: true, Origin: "client_local", Note: "活动 id，客户端按用户所选活动填入"},
+			{Name: "memberId", Required: true, Origin: "client_local", Note: "当前用户 PU uid（字符串），客户端现场填入"},
+			{Name: "validCode", Required: true, Origin: "client_local", Note: "取消报名固定传 \"39\"（源自 ActDetailActivity.removeSign）"},
+			{Name: "gpsCode", Required: false, Origin: "client_local", Note: "取消报名场景传空串 \"\""},
+			{Name: "status", Required: true, Origin: "client_local", Note: "取消报名固定传 \"2\"（源自 ActDetailActivity.removeSign）"},
+		},
+		Fields: []RecipeField{}, Headers: deviceHeaders,
+	},
 	"secondclass.eval.add": {
 		ID: "secondclass.eval.add", Target: "secondclass",
 		Method: "POST", Path: "/act/eval/v1.0.0/addActEval",
@@ -694,10 +724,64 @@ func parseUpstreamCode(raw []byte) (int, bool) {
 	return n, true
 }
 
-// RegisterRecipe 挂载写类配方下发端点。由 app 装配层在引擎就绪后调用；
+// RegisterRecipe 挂载写类配方下发端点与 H5 入口清单。由 app 装配层在引擎就绪后调用；
 // 全局签名+会话链已由引擎统一施加，本函数不注册任何豁免或 publicPath。
 func RegisterRecipe(r gin.IRouter, svc *Service) {
 	r.GET("/school/secondclass/recipe/:recipeId", recipeGetHandler(svc))
+	r.GET("/school/secondclass/h5-entries", h5EntriesHandler(svc))
+}
+
+// H5Entry 描述 i川农以 H5 WebView 承载的业务入口（如自建学分申请、学时/积分申诉）。
+type H5Entry struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	URLTemplate string `json:"urlTemplate"`
+	TokenParam  string `json:"tokenParam"`
+	URL         string `json:"url,omitempty"`
+}
+
+var staticH5Entries = []H5Entry{
+	{
+		ID:          "applyCreditSubmit",
+		Title:       "自建学分申请",
+		URLTemplate: "https://h5.sicau.edu.cn/apply_gt/apply/#/credit?token={token}",
+		TokenParam:  "token",
+	},
+	{
+		ID:          "creditAppealSubmit",
+		Title:       "学时/积分申诉",
+		URLTemplate: "https://h5.sicau.edu.cn/gth5/#/appeal?token={token}",
+		TokenParam:  "token",
+	},
+}
+
+// H5Entries 返回 H5 入口清单；若当前用户已托管 PU token 则一并填充可直接打开的 URL。
+func (s *Service) H5Entries(ctx context.Context, userID string) []H5Entry {
+	var token string
+	if s != nil && s.puTokens != nil && strings.TrimSpace(userID) != "" {
+		if tok, _, err := s.puTokens.Get(ctx, userID); err == nil && LooksLikePUToken(tok) {
+			token = tok
+		}
+	}
+	out := make([]H5Entry, len(staticH5Entries))
+	for i, e := range staticH5Entries {
+		if token != "" {
+			e.URL = strings.ReplaceAll(e.URLTemplate, "{token}", url.QueryEscape(token))
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func h5EntriesHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := requireUserID(c)
+		if !ok {
+			return
+		}
+		entries := svc.H5Entries(c.Request.Context(), userID)
+		c.JSON(http.StatusOK, gin.H{"entries": entries})
+	}
 }
 
 // recipeGetHandler 按稳定 id 下发一条写类配方。

@@ -14,6 +14,8 @@ var writeRecipeIDs = []string{
 	"secondclass.activity.signInOrOutByQrCode", // activity/v2.0.0/signInOrOut（扫码签到/签退）
 	"secondclass.activity.signInOrOut",         // /act/actInfo/v1.0.0/signInOrOut（签到/签退）
 	"secondclass.member.updateStatus",          // actInfo/v1.0.0/updateActMemberStatus（成员审核）
+	"secondclass.activity.signUp",              // actInfo/v1.0.0/updateActMemberStatus（活动报名）
+	"secondclass.activity.cancelSignUp",        // actInfo/v1.0.0/updateActMemberStatus（取消报名）
 	"secondclass.eval.add",                     // eval/v1.0.0/addActEval（评价）
 	"secondclass.activity.edit",                // /act/activity/v1.0.0/ActivityEdit（编辑活动）
 	"secondclass.activity.updateNoFile",        // activity/v1.0.0/updateActivity 表单版
@@ -33,6 +35,8 @@ var writeRecipePaths = map[string]string{
 	"secondclass.activity.signInOrOutByQrCode": "/act/activity/v2.0.0/signInOrOut",
 	"secondclass.activity.signInOrOut":         "/act/actInfo/v1.0.0/signInOrOut",
 	"secondclass.member.updateStatus":          "/act/actInfo/v1.0.0/updateActMemberStatus",
+	"secondclass.activity.signUp":              "/act/actInfo/v1.0.0/updateActMemberStatus",
+	"secondclass.activity.cancelSignUp":        "/act/actInfo/v1.0.0/updateActMemberStatus",
 	"secondclass.eval.add":                     "/act/eval/v1.0.0/addActEval",
 	"secondclass.activity.edit":                "/act/activity/v1.0.0/ActivityEdit",
 	"secondclass.activity.updateNoFile":        "/act/activity/v1.0.0/updateActivity",
@@ -76,8 +80,8 @@ func TestWriteRecipes_ExactlyFourteenUniqueIDs(t *testing.T) {
 			t.Errorf("map key %q 与 Recipe.ID %q 不一致（RecipeForID 会取错）", id, r.ID)
 		}
 	}
-	if len(got) != 14 {
-		t.Errorf("应有 14 条写配方，实际 %d", len(got))
+	if len(got) != 16 {
+		t.Errorf("应有 16 条写配方，实际 %d", len(got))
 	}
 	for id := range want {
 		if !got[id] {
