@@ -308,8 +308,11 @@ func DecodeHotCursor(raw string) (HotCursor, error) {
 
 // Reply 是一条留言。
 //
-// 没有 parentReplyId（不嵌套）。作者标识**存在但不下发**：
-// 对读者匿名（Q2/Q12），服务端仍必须知道是谁，否则
+// 支持多级：ParentReplyID 为 0 表示直接评论帖子（一级评论），
+// 非 0 指向同帖的另一条留言（父评论）。层级不设上限——数据层只存父指针，
+// 「缩进封顶后压平」是客户端的展示决策，不进领域模型。
+//
+// 作者标识**存在但不下发**：对读者匿名（Q2/Q12），服务端仍必须知道是谁，否则
 //   - 「评论被点赞 / 评论被回复」两个通知触发点算不出收件人；
 //   - 将来的「我的留言」也无法实现。
 //
@@ -319,6 +322,9 @@ type Reply struct {
 	ID     int64
 	PostID int64
 	Body   string
+	// ParentReplyID 是父评论 id；0 表示一级评论（直接评论帖子）。
+	// 非 0 时由 Service.AddReply 校验父评论存在、未软删且属于同一帖子。
+	ParentReplyID int64
 	// AuthorID 仅服务端使用，绝不下发给其它调用方。
 	AuthorID    int64
 	PublishedAt time.Time

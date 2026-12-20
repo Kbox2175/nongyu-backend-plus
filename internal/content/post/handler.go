@@ -383,7 +383,13 @@ func getHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 
 		replies := make([]replyView, 0, len(d.Replies))
 		for _, r := range d.Replies {
-			rv := replyView{ID: r.ID, PostID: r.PostID, Body: r.Body, PublishedAt: r.PublishedAt}
+			rv := replyView{
+				ID: r.ID, PostID: r.PostID, Body: r.Body, PublishedAt: r.PublishedAt,
+				ParentReplyID: r.ParentReplyID,
+			}
+			// 点赞数与「我是否赞过」都逐请求现算：点赞是高频变化量，
+			// 缓存它带来的不一致比省下的查询更贵（与帖子本体同一口径）。
+			rv.LikeCount, _ = svc.ReactionCounts(c.Request.Context(), TargetComment, r.ID)
 			if viewerID > 0 {
 				rv.LikedByMe = svc.ReactionStateOf(c.Request.Context(), TargetComment, r.ID, viewerID).LikedByMe
 			}
@@ -467,19 +473,21 @@ func replyHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 				return
 			}
 			var in struct {
-				Body string `json:"body"`
+				Body          string `json:"body"`
+				ParentReplyID int64  `json:"parentReplyId"`
 			}
 			if err := c.ShouldBindJSON(&in); err != nil {
 				apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
 				return
 			}
-			r, err := svc.AddReply(c.Request.Context(), uid, id, in.Body)
+			r, err := svc.AddReply(c.Request.Context(), uid, id, in.ParentReplyID, in.Body)
 			if err != nil {
 				apperr.WriteGin(c, err)
 				return
 			}
 			c.JSON(http.StatusCreated, gin.H{"data": replyView{
 				ID: r.ID, PostID: r.PostID, Body: r.Body, PublishedAt: r.PublishedAt,
+				ParentReplyID: r.ParentReplyID,
 			}})
 		})
 	}
