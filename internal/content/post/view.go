@@ -57,6 +57,11 @@ type replyView struct {
 	PostID      int64     `json:"postId"`
 	Body        string    `json:"body"`
 	PublishedAt time.Time `json:"publishedAt"`
+	// 父评论 id；0 表示一级评论（直接评论帖子）。非 0 指向同帖另一条评论。
+	// 客户端据此画「回复 @N楼」标签（楼层由列表顺序现算，作者匿名不提供昵称）。
+	ParentReplyID int64 `json:"parentReplyId"`
+	// 该评论的点赞数（逐请求现算，不缓存；与帖子的 likeCount 同一口径）。
+	LikeCount int `json:"likeCount"`
 	// 留言作者**不下发**（匿名），但「我是否赞过这条留言」要下发，
 	// 否则前端无法把点赞按钮画成已选中态。
 	LikedByMe bool `json:"likedByMe"`

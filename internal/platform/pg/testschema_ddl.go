@@ -227,6 +227,8 @@ func identityDDLStatements() []string {
 			updated_at   timestamptz NOT NULL DEFAULT now(),
 			deleted_at   timestamptz
 		)`,
+		// parent_reply_id 由 0044 迁移以 ADD COLUMN 追加，列序在末尾；
+		// 这里保持同样的 ordinal_position 才能通过 DDL 一致性比对。
 		`CREATE TABLE IF NOT EXISTS post_replies (
 			id           bigserial   PRIMARY KEY,
 			post_id      bigint      NOT NULL REFERENCES posts (id),
@@ -234,7 +236,8 @@ func identityDDLStatements() []string {
 			author_id    bigint      NOT NULL,
 			published_at timestamptz NOT NULL DEFAULT now(),
 			created_at   timestamptz NOT NULL DEFAULT now(),
-			deleted_at   timestamptz
+			deleted_at   timestamptz,
+			parent_reply_id bigint
 		)`,
 		`CREATE TABLE IF NOT EXISTS post_reactions (
 			id          bigserial   PRIMARY KEY,

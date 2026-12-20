@@ -59,7 +59,7 @@ func TestNotify_PostReplyNotifiesAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("发帖失败：%v", err)
 	}
-	if _, err := postSvc.AddReply(ctx, 9, p.ID, "我来答"); err != nil {
+	if _, err := postSvc.AddReply(ctx, 9, p.ID, 0, "我来答"); err != nil {
 		t.Fatalf("回复失败：%v", err)
 	}
 	notifier.Flush()
@@ -83,7 +83,7 @@ func TestNotify_SelfReplyProducesNothing(t *testing.T) {
 
 	p, _ := postSvc.Create(ctx, 7, post.CreateInput{Board: "feedback", Title: "t", Body: "b"})
 	// 作者自己回复自己
-	if _, err := postSvc.AddReply(ctx, 7, p.ID, "自己回自己"); err != nil {
+	if _, err := postSvc.AddReply(ctx, 7, p.ID, 0, "自己回自己"); err != nil {
 		t.Fatalf("回复失败：%v", err)
 	}
 	notifier.Flush()
@@ -160,7 +160,7 @@ func TestNotify_CommentLikeNotifiesReplyAuthor(t *testing.T) {
 	ctx := context.Background()
 
 	p, _ := postSvc.Create(ctx, 7, post.CreateInput{Board: "feedback", Title: "t", Body: "b"})
-	r, _ := postSvc.AddReply(ctx, 9, p.ID, "我的留言") // 留言作者是 9
+	r, _ := postSvc.AddReply(ctx, 9, p.ID, 0, "我的留言") // 留言作者是 9
 
 	// 用户 11 给留言点赞 → 应通知 9（不是帖主 7）
 	if err := postSvc.React(ctx, 11, "comment", r.ID, "like", true); err != nil {
@@ -192,7 +192,7 @@ func TestNotify_DisabledHookIsSafe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("无钩子时发帖应成功：%v", err)
 	}
-	if _, err := svc.AddReply(ctx, 9, p.ID, "x"); err != nil {
+	if _, err := svc.AddReply(ctx, 9, p.ID, 0, "x"); err != nil {
 		t.Fatalf("无钩子时回复应成功：%v", err)
 	}
 	_ = platform.NewMemoryObjectStore // 保持 import 使用

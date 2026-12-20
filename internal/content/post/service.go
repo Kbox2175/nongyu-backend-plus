@@ -769,8 +769,9 @@ func (s *Service) cleanupAttachments(keys []string, ownerID int64) {
 	}()
 }
 
-// AddReply 发一条留言（无嵌套）。
-func (s *Service) AddReply(ctx context.Context, actorID, postID int64, body string) (*Reply, error) {
+// AddReply 发一条留言。parentReplyID 为 0 表示直接评论帖子（一级评论），
+// 非 0 表示回复同帖的另一条留言（多级评论）。
+func (s *Service) AddReply(ctx context.Context, actorID, postID, parentReplyID int64, body string) (*Reply, error) {
 	if actorID <= 0 {
 		return nil, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份")
 	}
@@ -784,7 +785,22 @@ func (s *Service) AddReply(ctx context.Context, actorID, postID int64, body stri
 	if p.Deleted() {
 		return nil, apperr.Errorf(apperr.CodeNotFound, "帖子不存在")
 	}
-	r := &Reply{PostID: postID, Body: body, AuthorID: actorID, PublishedAt: s.clock.Now()}
+	// 父评论校验：存在、未软删、且属于同一帖子。
+	// 拒绝跨帖引用——否则 A 帖的评论区能挂 B 帖的评论 id，
+	// 而详情按 post_id 查列表时这条评论永远显示不出来，成为不可见的幽灵数据。
+	if parentReplyID < 0 {
+		return nil, apperr.Errorf(apperr.CodeValidationFailed, "父评论 id 非法")
+	}
+	if parentReplyID > 0 {
+		parent, err := s.repo.FindReplyByID(ctx, parentReplyID)
+		if err != nil || parent.Deleted() || parent.PostID != postID {
+			return nil, apperr.Errorf(apperr.CodeNotFound, "父评论不存在")
+		}
+	}
+	r := &Reply{
+		PostID: postID, ParentReplyID: parentReplyID,
+		Body: body, AuthorID: actorID, PublishedAt: s.clock.Now(),
+	}
 	if err := s.repo.CreateReply(ctx, r); err != nil {
 		return nil, err
 	}
@@ -793,9 +809,13 @@ func (s *Service) AddReply(ctx context.Context, actorID, postID int64, body stri
 	s.invalidateBoard(p.Board)
 	s.syncFeedMetrics(ctx, postID)
 
-	// 通知派生（旁路）：帖子被回复 → 收件人是帖主。
+	// 通知派生（旁路）：一级评论 → 收件人是帖主；回复评论 → 收件人是父评论作者。
 	// 必须在业务写入成功**之后**触发；钩子内部非阻塞，失败不影响本次返回。
-	s.fire(ctx, Actor{Action: "reply", ActorID: actorID, PostID: postID, ReplyID: r.ID})
+	if parentReplyID > 0 {
+		s.fire(ctx, Actor{Action: "reply:comment", ActorID: actorID, PostID: postID, ReplyID: parentReplyID})
+	} else {
+		s.fire(ctx, Actor{Action: "reply", ActorID: actorID, PostID: postID, ReplyID: r.ID})
+	}
 	return r, nil
 }
 

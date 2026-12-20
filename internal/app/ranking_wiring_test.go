@@ -55,7 +55,7 @@ func TestRankingWiring_PostAndFeedSyncMetricsAndClick(t *testing.T) {
 	if err := postSvc.React(ctx, 20, string(post.TargetPost), p.ID, string(post.ReactionFavorite), true); err != nil {
 		t.Fatalf("Favorite 失败：%v", err)
 	}
-	if _, err := postSvc.AddReply(ctx, 20, p.ID, "赞同"); err != nil {
+	if _, err := postSvc.AddReply(ctx, 20, p.ID, 0, "赞同"); err != nil {
 		t.Fatalf("Reply 失败：%v", err)
 	}
 	counted, err := postSvc.RecordClick(ctx, p.ID, 20)
