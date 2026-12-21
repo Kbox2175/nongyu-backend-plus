@@ -154,7 +154,7 @@ func (r *PostPGRepo) FindByAttachmentKey(ctx context.Context, key string) ([]*po
 		return nil, nil
 	}
 	rows, err := r.pool.Query(ctx, `SELECT `+postColumns+` FROM posts
-		WHERE deleted_at IS NULL AND attachments @> ARRAY[$1]::text[]`, key)
+		WHERE deleted_at IS NULL AND attachments @> ARRAY[$1::text]`, key)
 	if err != nil {
 		return nil, err
 	}
