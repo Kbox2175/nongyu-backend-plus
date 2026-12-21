@@ -52,6 +52,13 @@ type Repo interface {
 	// 不存在返回 CodeNotFound。
 	GetMessage(ctx context.Context, convID, messageID int64) (*Message, error)
 
+	// FindMessageByAttachmentKey 按附件对象 key 反查带该附件的消息。
+	//
+	// 附件下载鉴权用：拿到 key 后要知道它属于哪个会话，才能校验当前用户是不是成员。
+	// 撤回会把 attachment_key 清空，因此已撤回的消息查不到（按「尚未发送」处理）。
+	// 不存在返回 CodeNotFound。
+	FindMessageByAttachmentKey(ctx context.Context, attachmentKey string) (*Message, error)
+
 	// RecallMessage 把消息标记为已撤回：设 recalled_at、清空 body 与 attachment_key。
 	//
 	// **只清内容，不删行、不动 seq**：seq 是排序/翻页/已读的唯一依据，

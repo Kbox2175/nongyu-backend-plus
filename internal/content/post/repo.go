@@ -17,6 +17,13 @@ type Repo interface {
 	Update(ctx context.Context, p *Post) error
 	// FindByID 取一条（含已软删，供归属与编辑窗口判定）；不存在返回 not_found。
 	FindByID(ctx context.Context, id int64) (*Post, error)
+
+	// FindByAttachmentKey 返回 attachments 里含该 key 的**未软删**帖子（含各种审核状态）。
+	//
+	// 附件下载鉴权用：一个 key 可能被同一作者挂到多条帖子上（归属登记允许），
+	// 由服务层判定「有没有一条对当前用户可见 / 当前用户是作者」。
+	// 只返回未软删行——软删帖的附件不该再能被下载（哪怕作者也不行）。
+	FindByAttachmentKey(ctx context.Context, key string) ([]*Post, error)
 	// List 按 board 过滤（零值表示不过滤）+ publishedAt 倒序 + 游标分页，
 	// 只返回未软删的行。读者侧用它。
 	List(ctx context.Context, board Board, after PageCursor, limit int) ([]*Post, error)

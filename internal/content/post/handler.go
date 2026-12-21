@@ -2,6 +2,7 @@ package post
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,6 +40,8 @@ func RegisterSession(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	}
 	r.POST("/posts", createHandler(svc, userIDOf))
 	r.POST("/posts/attachments", uploadHandler(svc, userIDOf))
+	// 附件下载：后端流式代理 + 按「帖子可见或作者本人」鉴权（不再下发 MinIO 直链）。
+	r.GET("/posts/attachments/*key", downloadAttachmentHandler(svc, userIDOf))
 	// 类型配置快照：哪些类型可发、每类要哪些字段、中文名叫什么。
 	//
 	// 挂会话路由（与其它 posts 端点一致），不挂公开路由：
@@ -442,6 +445,38 @@ func uploadHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 			}
 			c.JSON(http.StatusCreated, res)
 		})
+	}
+}
+
+// downloadAttachmentHandler 下发帖子附件：走**后端流式代理**，按「帖子对当前用户
+// 可见，或当前用户是作者」鉴权。
+//
+// 路径参数 *key 是对象 key（例如 /posts/attachments/posts/2026/12/<uuid>.png，
+// gin 通配参数带前导斜杠，这里去掉后再交给 Service）。
+// 鉴权失败/对象不存在统一 404，不泄露 key 是否存在；不再下发 MinIO 预签名直链。
+func downloadAttachmentHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		viewerID, ok := userIDOf(c)
+		if !ok || viewerID <= 0 {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "需要登录"))
+			return
+		}
+		key := strings.TrimPrefix(c.Param("key"), "/")
+		rc, ct, err := svc.OpenAttachment(c.Request.Context(), viewerID, key)
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		defer func() { _ = rc.Close() }()
+
+		c.Header("Content-Type", ct)
+		c.Header("X-Content-Type-Options", "nosniff")
+		// 帖子附件有可见性语义：只允许私有缓存，不进共享缓存。
+		c.Header("Cache-Control", "private, max-age=300")
+		c.Status(http.StatusOK)
+		if _, err := io.Copy(c.Writer, rc); err != nil {
+			_ = c.Error(err)
+		}
 	}
 }
 

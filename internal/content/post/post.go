@@ -96,10 +96,6 @@ const (
 	// EditWindow 是发帖后可编辑的窗口。恰好 24h 时窗口已关闭（见 WithinEditWindow）。
 	EditWindow = 24 * time.Hour
 
-	// DefaultPresignTTL 是附件预签名 URL 的短 TTL。Spec 只写「短 TTL」未给
-	// 具体值，Options.PresignTTL 可覆盖；此处取 5 分钟作为施工期默认。
-	DefaultPresignTTL = 5 * time.Minute
-
 	// DefaultCacheTTL 是列表/详情缓存的短 TTL。
 	DefaultCacheTTL = 30 * time.Second
 

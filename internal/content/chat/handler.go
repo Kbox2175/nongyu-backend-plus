@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -28,6 +29,7 @@ func Register(r gin.IRouter, svc *Service, hub *Hub, userIDOf UserIDFunc) {
 		userIDOf = func(*gin.Context) (int64, bool) { return 0, false }
 	}
 	r.POST("/chat/attachments", uploadAttachmentHandler(svc, userIDOf))
+	r.GET("/chat/attachments/*key", downloadAttachmentHandler(svc, userIDOf))
 	r.POST("/chat/conversations/direct", openDirectHandler(svc, userIDOf))
 	r.POST("/chat/conversations/group", createGroupHandler(svc, userIDOf))
 	r.GET("/chat/conversations", listConversationsHandler(svc, userIDOf))
@@ -108,6 +110,38 @@ func uploadAttachmentHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc 
 			return
 		}
 		c.JSON(http.StatusCreated, res)
+	}
+}
+
+// downloadAttachmentHandler 下发聊天图片：走**后端流式代理**，按会话成员鉴权。
+//
+// 路径参数 *key 是对象 key（例如 /chat/attachments/chat/570/<uuid>.png，
+// gin 通配参数带前导斜杠，这里去掉后再交给 Service）。
+//
+// 鉴权失败与对象不存在统一返回 404：不泄露「这个 key 存在但不是你的」。
+// 不走 MinIO 预签名直链——聊天图片是私密内容，直链无法回收且绕过成员校验。
+func downloadAttachmentHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		me, ok := requireUser(c, userIDOf)
+		if !ok {
+			return
+		}
+		key := strings.TrimPrefix(c.Param("key"), "/")
+		rc, ct, err := svc.OpenAttachment(c.Request.Context(), me, key)
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		defer func() { _ = rc.Close() }()
+
+		c.Header("Content-Type", ct)
+		c.Header("X-Content-Type-Options", "nosniff")
+		// 私密内容：只允许私有缓存，不进共享缓存。
+		c.Header("Cache-Control", "private, max-age=300")
+		c.Status(http.StatusOK)
+		if _, err := io.Copy(c.Writer, rc); err != nil {
+			_ = c.Error(err)
+		}
 	}
 }
 

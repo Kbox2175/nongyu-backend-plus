@@ -615,3 +615,92 @@ func TestAdminGet_ReturnsDeletedPost(t *testing.T) {
 		t.Fatal("管理端详情应带真实作者")
 	}
 }
+
+// TestAttachmentDownload_VisibilityAuth 覆盖 GET /posts/attachments/*key 的可见性鉴权：
+//   - 已发布帖的附件：任何已登录用户可读（流式字节 + Content-Type）；
+//   - 待审帖的附件：只有作者可读，别人 404；
+//   - 删帖后作者也 404；非 posts/ 前缀 / 不存在的 key → 404；未登录 → 401；
+//   - 详情 attachmentUrls 是后端相对路径（不再是 MinIO 直链）。
+func TestAttachmentDownload_VisibilityAuth(t *testing.T) {
+	r, svc, repo, _ := newEnv(t)
+	ctx := context.Background()
+
+	_, up := uploadFile(t, r, "7", makePng(1024), "a.png")
+	key, _ := up["key"].(string)
+	if key == "" {
+		t.Fatalf("上传应返回 key：%v", up)
+	}
+	attURL := "/posts/attachments/" + key
+
+	p, err := svc.Create(ctx, 7, post.CreateInput{
+		Board: "feedback", Title: "带图", Body: "正文", Attachments: []string{key},
+	})
+	if err != nil {
+		t.Fatalf("发帖失败: %v", err)
+	}
+	if err := repo.SetStatus(ctx, p.ID, post.StatusPending, ""); err != nil {
+		t.Fatalf("SetStatus: %v", err)
+	}
+
+	doGet := func(path, uid string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if uid != "" {
+			req.Header.Set("X-Test-UID", uid)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 待审：作者可读
+	w := doGet(attURL, "7")
+	if w.Code != http.StatusOK {
+		t.Fatalf("作者读自己待审帖附件应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("Content-Type 应为 image/png，实际 %q", ct)
+	}
+	if !bytes.Equal(w.Body.Bytes(), makePng(1024)) {
+		t.Fatal("下发的附件字节与上传不一致")
+	}
+	// 待审：非作者 404（不泄露存在性）
+	if w := doGet(attURL, "8"); w.Code != http.StatusNotFound {
+		t.Fatalf("非作者读待审帖附件应 404，实际 %d", w.Code)
+	}
+	// 未登录 401
+	if w := doGet(attURL, ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录应 401，实际 %d", w.Code)
+	}
+
+	// 放行 → 任何已登录读者可读
+	if err := repo.SetStatus(ctx, p.ID, post.StatusPublished, ""); err != nil {
+		t.Fatalf("SetStatus: %v", err)
+	}
+	if w := doGet(attURL, "8"); w.Code != http.StatusOK {
+		t.Fatalf("已发布帖的附件应对登录读者开放，实际 %d", w.Code)
+	}
+
+	// 详情里的 attachmentUrls 应是后端相对路径
+	_, body := do(t, r, http.MethodGet, "/posts/"+strconv.FormatInt(p.ID, 10), "8", nil)
+	data, _ := body["data"].(map[string]any)
+	urls, _ := data["attachmentUrls"].([]any)
+	if len(urls) != 1 || urls[0] != attURL {
+		t.Fatalf("attachmentUrls 应为相对路径 %q，实际 %v", attURL, data["attachmentUrls"])
+	}
+
+	// 不存在的 key / 非 posts/ 前缀 → 404
+	if w := doGet("/posts/attachments/posts/2026/01/none.png", "7"); w.Code != http.StatusNotFound {
+		t.Fatalf("不存在的 key 应 404，实际 %d", w.Code)
+	}
+	if w := doGet("/posts/attachments/chat/1/x.png", "7"); w.Code != http.StatusNotFound {
+		t.Fatalf("非 posts/ 前缀应 404，实际 %d", w.Code)
+	}
+
+	// 删帖后作者也不能读
+	if err := repo.MarkDeleted(ctx, p.ID, t0); err != nil {
+		t.Fatalf("MarkDeleted: %v", err)
+	}
+	if w := doGet(attURL, "7"); w.Code != http.StatusNotFound {
+		t.Fatalf("删帖后附件应 404，实际 %d", w.Code)
+	}
+}

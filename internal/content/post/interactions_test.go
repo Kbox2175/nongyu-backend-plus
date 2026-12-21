@@ -221,8 +221,11 @@ func TestReceivedSummaryAndInteractions_HTTPAndAnonymousRules(t *testing.T) {
 	if len(p1Resp.Items) != 2 || p1Resp.Next == "" {
 		t.Fatalf("like 第 1 页期望 2 条且有 next，实际 len=%d next=%q", len(p1Resp.Items), p1Resp.Next)
 	}
-	if p1Resp.Items[1].Post.ID == p1.ID && p1Resp.Items[1].Post.CoverURL == "" {
-		t.Fatalf("带附件的帖子应返回 coverUrl: %+v", p1Resp.Items[1].Post)
+	if p1Resp.Items[1].Post.ID == p1.ID {
+		want := "/posts/attachments/posts/cover1.jpg"
+		if got := p1Resp.Items[1].Post.CoverURL; got != want {
+			t.Fatalf("带附件帖子的 coverUrl 应为后端相对路径 %q，实际 %q", want, got)
+		}
 	}
 
 	w2 := doReq(http.MethodGet, "/posts/me/interactions?type=like&limit=2&cursor="+p1Resp.Next, "")

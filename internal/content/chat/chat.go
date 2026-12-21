@@ -65,9 +65,6 @@ const (
 
 	// MaxImageBytes 是单张聊天图片的体积上限。
 	MaxImageBytes = 5 << 20
-	// attachmentURLTTL 是图片预签名 URL 的有效期。刻意取短：已签发的 URL
-	// 在过期前无法回收，聊天图片又是私密内容。
-	attachmentURLTTL = 5 * time.Minute
 )
 
 // Conversation 是一个会话。

@@ -3,7 +3,9 @@ package post
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"strings"
@@ -21,13 +23,11 @@ type Options struct {
 	Repo Repo
 	// Clock 缺省用真实时钟。
 	Clock platform.Clock
-	// ObjectStore 可选：为 nil 时详情不返回预签名 URL、软删不做对象清理、
+	// ObjectStore 可选：为 nil 时详情不返回附件 URL、软删不做对象清理、
 	// 上传端点返回 validation_failed（仅测试/骨架期）。
 	ObjectStore platform.ObjectStore
 	// Cache 可选：帖子列表与详情的短 TTL 缓存。为 nil 时退化为直查（不缓存）。
 	Cache Cache
-	// PresignTTL 是附件预签名 URL 的有效期，缺省 DefaultPresignTTL。
-	PresignTTL time.Duration
 	// Logger 可选：异步清理失败时记日志，为 nil 时丢弃。
 	Logger *slog.Logger
 	// DetailRules 可选：帖子类型 → 结构化字段规则的映射（数据驱动校验）。
@@ -85,7 +85,6 @@ type Service struct {
 	ruleTags      PostRuleRepo
 	clickDedup    ClickDedup
 	actorProfiles ActorProfileReader
-	presignTTL    time.Duration
 	logger        *slog.Logger
 	// moderator 是发帖的机器审核器。为 nil 时**不审核**（fail-open）：
 	// 审核器故障不该让全站发不出帖，漏掉的由 feed 的事后抽样核对兜底。
@@ -112,12 +111,9 @@ func New(opts Options) *Service {
 	if opts.Clock == nil {
 		opts.Clock = platform.NewRealClock()
 	}
-	if opts.PresignTTL <= 0 {
-		opts.PresignTTL = DefaultPresignTTL
-	}
 	return &Service{
 		repo: opts.Repo, clock: opts.Clock, store: opts.ObjectStore,
-		cache: opts.Cache, presignTTL: opts.PresignTTL, logger: opts.Logger,
+		cache: opts.Cache, logger: opts.Logger,
 		detailRules:   opts.DetailRules,
 		ruleTags:      opts.RuleTags,
 		clickDedup:    opts.ClickDedup,
@@ -1182,7 +1178,7 @@ func (s *Service) Get(ctx context.Context, id int64) (*Detail, error) {
 	if post.Deleted() {
 		return nil, apperr.Errorf(apperr.CodeNotFound, "帖子不存在")
 	}
-	urls := s.presign(ctx, post.Attachments)
+	urls := s.attachmentURLs(post.Attachments)
 	return &Detail{Post: post, Replies: replies, AttachmentURLs: urls}, nil
 }
 
@@ -1221,21 +1217,101 @@ func (s *Service) fetchDetail(ctx context.Context, id int64) (*Post, []*Reply, e
 	return post, replies, nil
 }
 
-// presign 逐个为附件 key 生成短 TTL 预签名 URL。
-// 单个失败只跳过该 URL（旁路），不让整条帖子 500；Store 为 nil 时返回空。
-func (s *Service) presign(ctx context.Context, keys []string) []string {
+// AttachmentURL 返回帖子附件的后端相对路径（客户端自行拼 BASE_URL 并带 Bearer 访问）。
+//
+// 不再签发 MinIO 预签名直链：帖子附件要按「帖子对当前用户可见，或当前用户是作者」
+// 鉴权（GET /posts/attachments/*key），直链绕过校验，且过期前收不回来。
+func AttachmentURL(key string) string { return "/posts/attachments/" + key }
+
+// attachmentURLs 把附件 key 列表转成后端相对路径。
+// store 为 nil（未配置对象存储）时返回空，与旧 presign 行为一致。
+func (s *Service) attachmentURLs(keys []string) []string {
 	urls := make([]string, 0, len(keys))
 	if s.store == nil {
 		return urls
 	}
 	for _, key := range keys {
-		u, err := s.store.PresignGet(ctx, key, s.presignTTL)
-		if err != nil {
+		if key == "" {
 			continue
 		}
-		urls = append(urls, u)
+		urls = append(urls, AttachmentURL(key))
 	}
 	return urls
+}
+
+// OpenAttachment 校验当前用户可读该帖子附件，并打开对象存储流返回 (流, Content-Type)。
+//
+// 规则：
+//   - key 必须是 posts/ 前缀（与 ValidateAttachments 同一口径），否则一律 404——
+//     不能借这个端点读任意对象 key；
+//   - 找到含该 key 的未软删帖子后：只要有一条「对当前用户可见」（status=published）
+//     或「作者就是当前用户」，即可读；否则 404；
+//   - 找不到任何未软删帖子（还没发帖，或已删帖）→ 404；
+//   - 「没权限」与「不存在」统一 404，不泄露 key 是否存在。
+func (s *Service) OpenAttachment(ctx context.Context, viewerID int64, key string) (io.ReadCloser, string, error) {
+	if s.store == nil || viewerID <= 0 {
+		return nil, "", apperrAttachmentNotFound()
+	}
+	if len(key) <= len(objectKeyPrefix)+1 || key[:len(objectKeyPrefix)+1] != objectKeyPrefix+"/" {
+		return nil, "", apperrAttachmentNotFound()
+	}
+	rows, err := s.repo.FindByAttachmentKey(ctx, key)
+	if err != nil {
+		return nil, "", err
+	}
+	allowed := false
+	for _, p := range rows {
+		if p.AuthorID == viewerID || statusOrPublished(p.Status) == StatusPublished {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil, "", apperrAttachmentNotFound()
+	}
+
+	ct := ""
+	if info, serr := s.store.Stat(ctx, key); serr == nil {
+		ct = info.ContentType
+	} else if !errors.Is(serr, platform.ErrObjectNotFound) {
+		return nil, "", serr
+	}
+	rc, err := s.store.Get(ctx, key)
+	if err != nil {
+		if errors.Is(err, platform.ErrObjectNotFound) {
+			return nil, "", apperrAttachmentNotFound()
+		}
+		return nil, "", err
+	}
+	if ct == "" {
+		ct = postContentTypeByExt(key)
+	}
+	return rc, ct, nil
+}
+
+// apperrAttachmentNotFound 是帖子附件鉴权/不存在时的统一 404（不区分「没权限」与「不存在」）。
+func apperrAttachmentNotFound() error {
+	return apperr.Errorf(apperr.CodeNotFound, "附件不存在")
+}
+
+// postContentTypeByExt 按扩展名推断 Content-Type（对象元信息缺失时的兜底）。
+// 对应 allowedMedia 白名单（jpg/png/webp/gif/txt），其余一律 octet-stream。
+func postContentTypeByExt(key string) string {
+	lower := strings.ToLower(key)
+	switch {
+	case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(lower, ".png"):
+		return "image/png"
+	case strings.HasSuffix(lower, ".webp"):
+		return "image/webp"
+	case strings.HasSuffix(lower, ".gif"):
+		return "image/gif"
+	case strings.HasSuffix(lower, ".txt"):
+		return "text/plain; charset=utf-8"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // AdminList 返回管理端列表（不过滤板块，含软删信息由 view 决定）。

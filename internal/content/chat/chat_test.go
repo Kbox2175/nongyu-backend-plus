@@ -692,3 +692,93 @@ func TestWS_SlowConsumerDisconnected(t *testing.T) {
 	}
 	hub.Close()
 }
+
+// TestAttachmentDownload_Auth 覆盖 GET /chat/attachments/*key 的鉴权与流式下发：
+//   - 上传者读自己「尚未发送」的 key → 200（字节 + Content-Type）；
+//   - 已发消息后：会话成员 → 200，非成员 → 404；
+//   - 未登录 → 401；不存在的 key / 形状非法的 key → 404；
+//   - UploadResult.URL 与 MessageView.attachmentUrl 都是后端相对路径（非 MinIO 直链）。
+func TestAttachmentDownload_Auth(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestService(t)
+	r := gin.New()
+	chat.Register(r, svc, nil, func(c *gin.Context) (int64, bool) {
+		raw := c.GetHeader("X-User-ID")
+		if raw == "" {
+			return 0, false
+		}
+		var id int64
+		if _, err := fmt.Sscan(raw, &id); err != nil || id <= 0 {
+			return 0, false
+		}
+		return id, true
+	})
+	doGet := func(path, uid string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if uid != "" {
+			req.Header.Set("X-User-ID", uid)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 用户 1 上传一张图
+	up, err := svc.UploadAttachment(ctx, 1, bytes.NewReader(samplePNG()), -1, "p.png")
+	if err != nil {
+		t.Fatalf("UploadAttachment: %v", err)
+	}
+	if up.URL != "/chat/attachments/"+up.Key {
+		t.Fatalf("UploadResult.URL 应为后端相对路径，实际 %q", up.URL)
+	}
+
+	// 尚未发送：上传者本人可读
+	w := doGet(up.URL, "1")
+	if w.Code != http.StatusOK {
+		t.Fatalf("上传者读自己未发送的 key 应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("Content-Type 应为 image/png，实际 %q", ct)
+	}
+	if !bytes.Equal(w.Body.Bytes(), samplePNG()) {
+		t.Fatal("下发的字节与上传不一致")
+	}
+	// 尚未发送：别人 404（隐藏存在性）
+	if w := doGet(up.URL, "2"); w.Code != http.StatusNotFound {
+		t.Fatalf("非上传者读未发送 key 应 404，实际 %d", w.Code)
+	}
+	// 未登录 401
+	if w := doGet(up.URL, ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录应 401，实际 %d", w.Code)
+	}
+
+	// 发进与用户 2 的单聊：成员 2 可读，非成员 3 404
+	dc, err := svc.OpenDirect(ctx, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := svc.Send(ctx, 1, dc.ID, chat.SendInput{Kind: "image", AttachmentKey: up.Key})
+	if err != nil {
+		t.Fatalf("发送图片失败: %v", err)
+	}
+	if m.AttachmentURL != "/chat/attachments/"+up.Key {
+		t.Fatalf("MessageView.attachmentUrl 应为后端相对路径，实际 %q", m.AttachmentURL)
+	}
+	if w := doGet(m.AttachmentURL, "2"); w.Code != http.StatusOK {
+		t.Fatalf("会话成员应能读图，实际 %d", w.Code)
+	}
+	if w := doGet(m.AttachmentURL, "3"); w.Code != http.StatusNotFound {
+		t.Fatalf("非成员应 404，实际 %d", w.Code)
+	}
+
+	// 对象不存在 / 形状非法 → 404
+	if w := doGet("/chat/attachments/chat/1/nonexistent.png", "1"); w.Code != http.StatusNotFound {
+		t.Fatalf("对象不存在应 404，实际 %d", w.Code)
+	}
+	if w := doGet("/chat/attachments/chat/1/%2e%2e/2/x.png", "1"); w.Code != http.StatusNotFound {
+		t.Fatalf("穿越形状的 key 应 404，实际 %d", w.Code)
+	}
+	if _, _, err := svc.OpenAttachment(ctx, 1, "other/1/x.png"); err == nil {
+		t.Fatal("非 chat/ 前缀应被拒")
+	}
+}

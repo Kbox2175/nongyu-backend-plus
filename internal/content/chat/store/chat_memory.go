@@ -319,6 +319,26 @@ func (r *ChatMemoryRepo) GetMessage(_ context.Context, convID, messageID int64) 
 	return nil, apperr.Errorf(apperr.CodeNotFound, "消息不存在")
 }
 
+// FindMessageByAttachmentKey 按附件对象 key 反查带该附件的消息。
+//
+// 撤回已把 attachment_key 清空，因此已撤回消息不会命中（按「尚未发送」处理）。
+func (r *ChatMemoryRepo) FindMessageByAttachmentKey(_ context.Context, attachmentKey string) (*chat.Message, error) {
+	if attachmentKey == "" {
+		return nil, apperr.Errorf(apperr.CodeNotFound, "消息不存在")
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, msgs := range r.messages {
+		for _, m := range msgs {
+			if m.AttachmentKey == attachmentKey {
+				cp := *m
+				return &cp, nil
+			}
+		}
+	}
+	return nil, apperr.Errorf(apperr.CodeNotFound, "消息不存在")
+}
+
 // RecallMessage 把消息标记为已撤回。
 //
 // 幂等：已撤回的消息再撤一次返回 changed=false（不覆盖原来的撤回时间）。

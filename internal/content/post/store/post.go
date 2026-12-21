@@ -108,6 +108,28 @@ func (r *PostMemoryRepo) FindByID(_ context.Context, id int64) (*post.Post, erro
 	return clonePost(p), nil
 }
 
+// FindByAttachmentKey 实现 post.Repo：attachments 里含该 key 的未软删帖子。
+func (r *PostMemoryRepo) FindByAttachmentKey(_ context.Context, key string) ([]*post.Post, error) {
+	if key == "" {
+		return nil, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*post.Post
+	for _, p := range r.posts {
+		if p.DeletedAt != nil {
+			continue
+		}
+		for _, k := range p.Attachments {
+			if k == key {
+				out = append(out, clonePost(p))
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 // List 实现 post.Repo。
 func (r *PostMemoryRepo) List(_ context.Context, board post.Board, after post.PageCursor, limit int) ([]*post.Post, error) {
 	r.mu.Lock()

@@ -239,16 +239,14 @@ func (s *Service) ListReceivedInteractions(ctx context.Context, authorID int64, 
 	}
 	profiles := s.lookupActorProfiles(ctx, userIDs)
 
-	// 同帖在多条明细里复用预签名 URL，减少对象存储签发开销。
+	// 同帖在多条明细里复用封面 URL（后端相对路径）。
 	coverCache := make(map[int64]string, len(rows))
 	items := make([]InteractionItemView, 0, len(rows))
 	for _, r := range rows {
 		cover, cached := coverCache[r.PostID]
 		if !cached {
 			if len(r.PostAttachments) > 0 && s.store != nil {
-				if u, perr := s.store.PresignGet(ctx, r.PostAttachments[0], s.presignTTL); perr == nil {
-					cover = u
-				}
+				cover = AttachmentURL(r.PostAttachments[0])
 			}
 			coverCache[r.PostID] = cover
 		}

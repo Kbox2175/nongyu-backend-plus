@@ -451,6 +451,25 @@ func (r *ChatPGRepo) GetMessage(ctx context.Context, convID, messageID int64) (*
 	return msg, nil
 }
 
+// FindMessageByAttachmentKey 按附件对象 key 反查带该附件的消息。
+//
+// 撤回已把 attachment_key 清空，因此已撤回消息不会命中（按「尚未发送」处理）。
+func (r *ChatPGRepo) FindMessageByAttachmentKey(ctx context.Context, attachmentKey string) (*chat.Message, error) {
+	if attachmentKey == "" {
+		return nil, apperr.Errorf(apperr.CodeNotFound, "消息不存在")
+	}
+	msg, err := scanMsg(r.pool.QueryRow(ctx,
+		`SELECT `+msgColumns+` FROM chat_messages WHERE attachment_key = $1 ORDER BY id LIMIT 1`,
+		attachmentKey))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperr.Errorf(apperr.CodeNotFound, "消息不存在")
+		}
+		return nil, err
+	}
+	return msg, nil
+}
+
 // RecallMessage 把消息标记为已撤回。
 //
 // 用 `WHERE recalled_at IS NULL` 做幂等与并发保护：两个请求同时撤回

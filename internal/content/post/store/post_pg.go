@@ -145,6 +145,31 @@ func (r *PostPGRepo) FindByID(ctx context.Context, id int64) (*post.Post, error)
 	return p, nil
 }
 
+// FindByAttachmentKey 实现 post.Repo：attachments 里含该 key 的未软删帖子。
+//
+// 用数组包含运算符（`@>`）而不是 `= ANY(attachments)`：配合 attachments 上的
+// GIN 索引（migrations/0044）能走索引，附件下载是每张图片一次的高频读。
+func (r *PostPGRepo) FindByAttachmentKey(ctx context.Context, key string) ([]*post.Post, error) {
+	if key == "" {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx, `SELECT `+postColumns+` FROM posts
+		WHERE deleted_at IS NULL AND attachments @> ARRAY[$1]::text[]`, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*post.Post
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // List 实现 post.Repo：按板块过滤（零值不过滤）+ publishedAt 倒序 + 游标分页。
 func (r *PostPGRepo) List(ctx context.Context, board post.Board, after post.PageCursor, limit int) ([]*post.Post, error) {
 	// 读者侧只看已发布，board 为空也只是「不限板块」而不是「不限状态」。

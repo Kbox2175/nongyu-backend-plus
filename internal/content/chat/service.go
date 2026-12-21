@@ -517,11 +517,116 @@ func (s *Service) UploadAttachment(ctx context.Context, me int64, r io.Reader, s
 	if _, err := s.objects.Put(ctx, key, bytes.NewReader(data), int64(len(data)), ct); err != nil {
 		return nil, err
 	}
-	url, err := s.objects.PresignGet(ctx, key, attachmentURLTTL)
-	if err != nil {
-		return nil, err
+	return &UploadResult{Key: key, URL: attachmentURL(key)}, nil
+}
+
+// attachmentURL 返回聊天附件的后端相对路径（客户端自行拼 BASE_URL 并带 Bearer 访问）。
+//
+// 不再用 MinIO 预签名直链：聊天图片是私密内容，直链绕过「当前用户是不是会话成员」
+// 的校验，签出去之后在过期前也收不回来（2026-12-21）。
+func attachmentURL(key string) string {
+	return "/chat/attachments/" + key
+}
+
+// OpenAttachment 校验当前用户可读该聊天附件，并打开对象存储流返回 (流, Content-Type)。
+//
+// 规则：
+//   - key 必须形如 chat/<uid>/<文件名>（与 UploadAttachment 生成的形状一致）——
+//     非该形状一律 404，防把任意对象 key 当聊天附件取；
+//   - 该 key 已被某条消息引用 → 当前用户必须是那条消息所在会话的成员；
+//   - 尚未被消息引用（刚上传还没发，或消息已撤回被清空 key）→ 只有上传者本人
+//     （key 前缀里的 uid）可读；
+//   - 其余情况一律 CodeNotFound（404 隐藏「存在但没权限」与「不存在」的差别）。
+func (s *Service) OpenAttachment(ctx context.Context, me int64, key string) (io.ReadCloser, string, error) {
+	if s.objects == nil || me <= 0 {
+		return nil, "", attachmentNotFound()
 	}
-	return &UploadResult{Key: key, URL: url}, nil
+	ownerID, ok := parseAttachmentKey(key)
+	if !ok {
+		return nil, "", attachmentNotFound()
+	}
+	msg, err := s.repo.FindMessageByAttachmentKey(ctx, key)
+	if err == nil {
+		// 已被消息引用：必须是消息所属会话的成员。
+		members, merr := s.repo.ListMembers(ctx, msg.ConversationID)
+		if merr != nil {
+			return nil, "", merr
+		}
+		if !isMember(members, me) {
+			return nil, "", attachmentNotFound()
+		}
+	} else if code, ok := apperr.CodeOf(err); !ok || code != apperr.CodeNotFound {
+		return nil, "", err
+	} else if ownerID != me {
+		// 尚未发送（或已撤回）：只允许上传者本人访问。
+		return nil, "", attachmentNotFound()
+	}
+
+	ct := ""
+	if info, serr := s.objects.Stat(ctx, key); serr == nil {
+		ct = info.ContentType
+	} else if !errors.Is(serr, platform.ErrObjectNotFound) {
+		return nil, "", serr
+	}
+	rc, err := s.objects.Get(ctx, key)
+	if err != nil {
+		if errors.Is(err, platform.ErrObjectNotFound) {
+			return nil, "", attachmentNotFound()
+		}
+		return nil, "", err
+	}
+	if ct == "" {
+		ct = contentTypeByExt(key)
+	}
+	return rc, ct, nil
+}
+
+// attachmentNotFound 是附件鉴权/不存在时的统一 404 错误（不区分「没权限」与「不存在」）。
+func attachmentNotFound() error {
+	return apperr.Errorf(apperr.CodeNotFound, "附件不存在")
+}
+
+// parseAttachmentKey 校验并拆解聊天附件 key（形状 chat/<uid>/<文件名>），返回上传者 uid。
+//
+// 形状与 UploadAttachment 生成的完全一致：前缀 chat/、一段纯数字 uid、单段文件名
+// （不含 / 与 ..）。不满足即非法——不能让任意对象 key 借这个端点读出来。
+func parseAttachmentKey(key string) (int64, bool) {
+	rest, ok := strings.CutPrefix(key, "chat/")
+	if !ok {
+		return 0, false
+	}
+	uidPart, name, ok := strings.Cut(rest, "/")
+	if !ok || uidPart == "" || name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") {
+		return 0, false
+	}
+	for i := 0; i < len(uidPart); i++ {
+		if uidPart[i] < '0' || uidPart[i] > '9' {
+			return 0, false
+		}
+	}
+	uid, err := strconv.ParseInt(uidPart, 10, 64)
+	if err != nil || uid <= 0 {
+		return 0, false
+	}
+	return uid, true
+}
+
+// contentTypeByExt 按扩展名推断 Content-Type（对象元信息缺失时的兜底）。
+// 聊天附件只允许 jpeg/png/gif/webp 四种（上传时内容嗅探白名单），未知一律 octet-stream。
+func contentTypeByExt(key string) string {
+	lower := strings.ToLower(key)
+	switch {
+	case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(lower, ".png"):
+		return "image/png"
+	case strings.HasSuffix(lower, ".gif"):
+		return "image/gif"
+	case strings.HasSuffix(lower, ".webp"):
+		return "image/webp"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 func attachmentPrefix(userID int64) string {
@@ -608,13 +713,9 @@ func (s *Service) messageView(ctx context.Context, m *Message) MessageView {
 	}
 
 	if m.Kind == KindImage && m.AttachmentKey != "" && s.objects != nil {
-		url, err := s.objects.PresignGet(ctx, m.AttachmentKey, attachmentURLTTL)
-		if err != nil {
-			// 附件丢了不该让整页消息失败：留空 URL，客户端显示占位图。
-			slog.Warn("聊天图片预签名失败", "key", m.AttachmentKey, "err", err)
-		} else {
-			v.AttachmentURL = url
-		}
+		// 只下发后端相对路径：下载走 /chat/attachments/*key 按会话成员鉴权，
+		// 不再签发 MinIO 直链（直链无法回收，也绕过了成员校验）。
+		v.AttachmentURL = attachmentURL(m.AttachmentKey)
 	}
 	return v
 }
