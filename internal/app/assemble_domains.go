@@ -55,6 +55,7 @@ import (
 	scstore "nongyu-backend-plus/internal/school/secondclass/store"
 	"nongyu-backend-plus/internal/school/sites"
 	"nongyu-backend-plus/internal/school/tasks"
+	"nongyu-backend-plus/internal/school/xsgz"
 	"nongyu-backend-plus/internal/server"
 	"nongyu-backend-plus/internal/skin"
 
@@ -204,6 +205,27 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 属后续 effort，本期不动 config 以免超出票范围。
 	presenceSvc := presence.New(infra.presenceStore, clock, presence.ModeDirect, 5*time.Minute)
 	presence.Register(engine, presenceSvc)
+
+	// ── 学工周点名（考勤签到 /signTask）──────────────────────────
+	//
+	// 学工移动端 sign-in 子应用的只读接口 + 客户端现场签到/签退转发。
+	// 用服务端保管的 go-admin-tgt 现换学工 token（bridge 内部缓存 10 分钟）；
+	// 没有 tgt 保管能力（缺 TICKET_KEY/Redis）时不挂路由，避免 404 误导。
+	if id.tgtMgr != nil && infra.doer != nil {
+		signTaskSvc, serr := xsgz.NewSignTaskService(xsgz.SignTaskServiceOptions{
+			Doer:   infra.doer,
+			Tokens: bridge.NewXSGZTokenSource(id.tgtMgr, infra.doer),
+			Logger: logger,
+		})
+		if serr != nil {
+			logger.Warn("学工周点名端点未挂载：初始化失败", "err", serr)
+		} else {
+			xsgz.RegisterSignTask(engine, signTaskSvc)
+			logger.Info("学工周点名已装配：/school/xsgz/sign-task/{my-tasks,detail,sign-in,attachment}")
+		}
+	} else {
+		logger.Warn("学工周点名端点未挂载：需要 tgt 保管（TICKET_KEY + Redis）")
+	}
 
 	// 用户任务板：把 EOL 课程学习平台的作业汇总成用户可见的列表。
 	//
